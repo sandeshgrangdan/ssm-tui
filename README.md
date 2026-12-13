@@ -30,12 +30,12 @@ Press `?` inside the TUI at any time to see the keys for the screen you are on.
 
 ### Install prebuilt binaries via shell script (Linux, macOS)
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.1.5/ssm-tui-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.0/ssm-tui-installer.sh | sh
 ```
 
 ### Install prebuilt binaries via powershell script (Windows)
 ```bash
-powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.1.5/ssm-tui-installer.ps1 | iex"
+powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.0/ssm-tui-installer.ps1 | iex"
 ```
 
 ### Cargo
