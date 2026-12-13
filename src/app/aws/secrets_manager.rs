@@ -1,0 +1,389 @@
+use aws_sdk_secretsmanager::{types::Tag, Client};
+
+use crate::app::{
+    aws::error_text,
+    input::user_input::InputMode,
+    secrets::{
+        form::{same_value, FormMode, SecretForm},
+        SecretEntry, SecretValue,
+    },
+    App,
+};
+
+fn tags_to_pairs(tags: Option<Vec<Tag>>) -> Vec<(String, String)> {
+    tags.unwrap_or_default()
+        .into_iter()
+        .map(|tag| (tag.key.unwrap_or_default(), tag.value.unwrap_or_default()))
+        .collect()
+}
+
+/// Lists every secret, including the ones scheduled for deletion. Only
+/// metadata is read here; no secret value is retrieved.
+pub async fn list_secrets(client: &Client) -> Result<Vec<SecretEntry>, String> {
+    let mut entries = vec![];
+    let mut next_token: Option<String> = None;
+
+    loop {
+        let page = client
+            .list_secrets()
+            .include_planned_deletion(true)
+            .max_results(100)
+            .set_next_token(next_token)
+            .send()
+            .await
+            .map_err(|err| error_text(&err))?;
+
+        for secret in page.secret_list.unwrap_or_default() {
+            let Some(name) = secret.name else { continue };
+            entries.push(SecretEntry {
+                name,
+                arn: secret.arn,
+                description: secret.description,
+                kms_key_id: secret.kms_key_id,
+                rotation_enabled: secret.rotation_enabled.unwrap_or(false),
+                created_date: secret.created_date,
+                last_changed_date: secret.last_changed_date,
+                last_accessed_date: secret.last_accessed_date,
+                deleted_date: secret.deleted_date,
+                tags: tags_to_pairs(secret.tags),
+            });
+        }
+
+        next_token = page.next_token;
+        if next_token.is_none() {
+            break;
+        }
+    }
+
+    Ok(entries)
+}
+
+pub async fn describe_secret(client: &Client, secret_id: &str) -> Result<SecretEntry, String> {
+    let secret = client
+        .describe_secret()
+        .secret_id(secret_id)
+        .send()
+        .await
+        .map_err(|err| error_text(&err))?;
+
+    Ok(SecretEntry {
+        name: secret.name.unwrap_or_else(|| secret_id.to_string()),
+        arn: secret.arn,
+        description: secret.description,
+        kms_key_id: secret.kms_key_id,
+        rotation_enabled: secret.rotation_enabled.unwrap_or(false),
+        created_date: secret.created_date,
+        last_changed_date: secret.last_changed_date,
+        last_accessed_date: secret.last_accessed_date,
+        deleted_date: secret.deleted_date,
+        tags: tags_to_pairs(secret.tags),
+    })
+}
+
+pub async fn get_secret_value(client: &Client, secret_id: &str) -> Result<SecretValue, String> {
+    let output = client
+        .get_secret_value()
+        .secret_id(secret_id)
+        .send()
+        .await
+        .map_err(|err| error_text(&err))?;
+
+    let (text, is_binary) = match (output.secret_string, output.secret_binary) {
+        (Some(text), _) => (text, false),
+        (None, Some(blob)) => (
+            format!("<binary secret, {} bytes>", blob.as_ref().len()),
+            true,
+        ),
+        (None, None) => (String::new(), false),
+    };
+
+    Ok(SecretValue {
+        text,
+        is_binary,
+        version_id: output.version_id,
+        stages: output.version_stages.unwrap_or_default(),
+    })
+}
+
+pub async fn create_secret(
+    client: &Client,
+    name: &str,
+    description: &str,
+    value: &str,
+) -> Result<(), String> {
+    let mut request = client.create_secret().name(name).secret_string(value);
+    if !description.is_empty() {
+        request = request.description(description);
+    }
+    request.send().await.map_err(|err| error_text(&err))?;
+    Ok(())
+}
+
+pub async fn put_secret_value(client: &Client, secret_id: &str, value: &str) -> Result<(), String> {
+    client
+        .put_secret_value()
+        .secret_id(secret_id)
+        .secret_string(value)
+        .send()
+        .await
+        .map_err(|err| error_text(&err))?;
+    Ok(())
+}
+
+pub async fn update_description(
+    client: &Client,
+    secret_id: &str,
+    description: &str,
+) -> Result<(), String> {
+    client
+        .update_secret()
+        .secret_id(secret_id)
+        .description(description)
+        .send()
+        .await
+        .map_err(|err| error_text(&err))?;
+    Ok(())
+}
+
+pub async fn delete_secret(
+    client: &Client,
+    secret_id: &str,
+    force: bool,
+    recovery_days: i64,
+) -> Result<(), String> {
+    let request = client.delete_secret().secret_id(secret_id);
+    let request = if force {
+        request.force_delete_without_recovery(true)
+    } else {
+        request.recovery_window_in_days(recovery_days)
+    };
+    request.send().await.map_err(|err| error_text(&err))?;
+    Ok(())
+}
+
+pub async fn restore_secret(client: &Client, secret_id: &str) -> Result<(), String> {
+    client
+        .restore_secret()
+        .secret_id(secret_id)
+        .send()
+        .await
+        .map_err(|err| error_text(&err))?;
+    Ok(())
+}
+
+impl App {
+    fn secrets_client(&mut self) -> Option<Client> {
+        if self.sm_client.is_none() {
+            self.set_error("The AWS client is not ready.");
+        }
+        self.sm_client.clone()
+    }
+
+    /// Reads one secret's metadata again after it changed.
+    async fn refresh_secret(&mut self, client: &Client, name: &str) {
+        match describe_secret(client, name).await {
+            Ok(entry) => self.secrets.upsert_entry(entry),
+            Err(err) => self.set_error(format!("Could not refresh `{name}`. {err}")),
+        }
+    }
+
+    /// Retrieves the selected secret's value, or hides it when it is shown.
+    pub async fn toggle_secret_value(&mut self) {
+        let Some(name) = self.secrets.selected_name().cloned() else {
+            return;
+        };
+        if self.secrets.values.remove(&name).is_some() {
+            self.reset_details_scroll();
+            return;
+        }
+        self.retrieve_secret_value(&name).await;
+    }
+
+    /// Makes sure the value of `name` is in memory. Returns false on failure.
+    pub async fn retrieve_secret_value(&mut self, name: &str) -> bool {
+        if self.secrets.values.contains_key(name) {
+            return true;
+        }
+        let Some(client) = self.secrets_client() else {
+            return false;
+        };
+        match get_secret_value(&client, name).await {
+            Ok(value) => {
+                self.secrets.values.insert(name.to_string(), value);
+                self.reset_details_scroll();
+                true
+            }
+            Err(err) => {
+                self.set_error(format!("Could not retrieve `{name}`. {err}"));
+                false
+            }
+        }
+    }
+
+    pub fn open_create_secret_form(&mut self) {
+        self.secrets.form = Some(SecretForm::new_create());
+        self.input_mode = InputMode::Editing;
+    }
+
+    /// Opens the edit form for the selected secret. When the secret cannot be
+    /// edited, the status line says why.
+    pub async fn open_edit_secret_form(&mut self) {
+        let Some(entry) = self.secrets.selected_entry().cloned() else {
+            return;
+        };
+        if entry.deleted_date.is_some() {
+            self.set_error(format!(
+                "`{}` is scheduled for deletion. Restore it first with Ctrl-r.",
+                entry.name
+            ));
+            return;
+        }
+        if !self.retrieve_secret_value(&entry.name).await {
+            return;
+        }
+        let Some(value) = self.secrets.values.get(&entry.name) else {
+            return;
+        };
+        if value.is_binary {
+            self.set_error("Binary secrets can't be edited here.");
+            return;
+        }
+
+        self.secrets.form = Some(SecretForm::new_edit(
+            &entry.name,
+            entry.description.as_deref().unwrap_or_default(),
+            &value.text,
+        ));
+        self.input_mode = InputMode::Editing;
+    }
+
+    /// Saves the open form. Returns true when the form is done and can close;
+    /// on a problem the form stays open and the status line says why.
+    pub async fn save_secret_form(&mut self) -> bool {
+        let Some(form) = self.secrets.form.clone() else {
+            return true;
+        };
+        let value = match form.value() {
+            Ok(value) => value,
+            Err(err) => {
+                self.set_error(err);
+                return false;
+            }
+        };
+        let name = form.name.input.trim().to_string();
+        let description = form.description.input.trim().to_string();
+
+        let Some(client) = self.secrets_client() else {
+            return false;
+        };
+
+        match form.mode {
+            FormMode::Create => {
+                if name.is_empty() {
+                    self.set_error("Enter a secret name.");
+                    return false;
+                }
+                if let Err(err) = create_secret(&client, &name, &description, &value).await {
+                    self.set_error(format!("Could not store the secret. {err}"));
+                    return false;
+                }
+                self.set_info(format!("Stored new secret `{name}`."));
+            }
+            FormMode::Edit => {
+                let value_changed = !same_value(&form.original_value, &value);
+                let description_changed = form.description_changed();
+
+                if !value_changed && !description_changed {
+                    self.secrets.form = None;
+                    self.set_info("Nothing changed.");
+                    return true;
+                }
+                if value_changed {
+                    if let Err(err) = put_secret_value(&client, &name, &value).await {
+                        self.set_error(format!("Could not save the secret value. {err}"));
+                        return false;
+                    }
+                }
+                if description_changed {
+                    if let Err(err) = update_description(&client, &name, &description).await {
+                        self.set_error(format!("Could not save the description. {err}"));
+                        return false;
+                    }
+                }
+                self.set_info(format!("Saved `{name}`."));
+            }
+        }
+
+        self.secrets.form = None;
+        self.refresh_secret(&client, &name).await;
+
+        // Show the value that was just saved, with its new version details.
+        let saved = match get_secret_value(&client, &name).await {
+            Ok(saved) => saved,
+            Err(_) => SecretValue {
+                text: value,
+                ..SecretValue::default()
+            },
+        };
+        self.secrets.values.insert(name.clone(), saved);
+
+        if form.mode == FormMode::Create {
+            // Clear the search so the new secret is visible, then select it.
+            self.search.1.submit_message();
+        }
+        self.secrets.apply_filter(&self.search.1.input);
+        self.secrets.select_by_name(&name);
+        self.reset_details_scroll();
+        true
+    }
+
+    /// Deletes the selected secret the way the delete popup is set up.
+    pub async fn delete_selected_secret(&mut self) {
+        let Some(name) = self.secrets.selected_name().cloned() else {
+            return;
+        };
+        let Some(client) = self.secrets_client() else {
+            return;
+        };
+        let force = self.secrets.delete.force;
+        let days = self.secrets.delete.recovery_days;
+
+        if let Err(err) = delete_secret(&client, &name, force, days).await {
+            self.set_error(format!("Could not delete `{name}`. {err}"));
+            return;
+        }
+
+        if force {
+            self.secrets.remove_entry(&name);
+            self.set_info(format!("Deleted `{name}`."));
+        } else {
+            self.secrets.values.remove(&name);
+            self.set_info(format!(
+                "`{name}` will be deleted in {days} days. Press Ctrl-r to restore it."
+            ));
+            self.refresh_secret(&client, &name).await;
+        }
+        self.secrets.apply_filter(&self.search.1.input);
+    }
+
+    /// Cancels the scheduled deletion of the selected secret.
+    pub async fn restore_selected_secret(&mut self) {
+        let Some(entry) = self.secrets.selected_entry().cloned() else {
+            return;
+        };
+        if entry.deleted_date.is_none() {
+            self.set_error(format!("`{}` is not scheduled for deletion.", entry.name));
+            return;
+        }
+        let Some(client) = self.secrets_client() else {
+            return;
+        };
+        match restore_secret(&client, &entry.name).await {
+            Ok(()) => {
+                self.set_info(format!("Restored `{}`.", entry.name));
+                self.refresh_secret(&client, &entry.name).await;
+            }
+            Err(err) => self.set_error(format!("Could not restore `{}`. {err}", entry.name)),
+        }
+    }
+}

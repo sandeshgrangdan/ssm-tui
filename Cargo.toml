@@ -5,7 +5,7 @@ edition = "2021"
 
 # Github Repo
 authors = ["Sandesh Grangdan<sandesht801@gmail.com>"]
-description = "A TUI for interacting with AWS SSM"
+description = "A TUI for AWS SSM Parameter Store and Secrets Manager"
 repository = "https://github.com/sandeshgrangdan/ssm-tui"
 homepage = "https://github.com/sandeshgrangdan/ssm-tui"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,7 @@ eula = false
 # Sandesh
 [dependencies]
 aws-config = "1.5.13"
+aws-sdk-secretsmanager = "1.132.0"
 aws-sdk-ssm = "1.59.0"
 chrono = "0.4.38"
 clap = { version = "4.5.16", features = ["derive"] }
@@ -28,6 +29,7 @@ crossterm = "0.28.1"
 pretty_assertions = "1.4.1"
 rand = "0.8.5"
 ratatui = "0.29.0"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 time = "0.3.36"
 tokio = { version = "1.35.1", features = ["full"] }
 
@@ -60,3 +62,16 @@ unix-archive = ".tar.gz"
 install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = true
+# release.yml is edited by hand (newer runners), so don't fail when it differs
+# from what this cargo-dist version would generate.
+allow-dirty = ["ci"]
+
+# GitHub removed the ubuntu-20.04, windows-2019 and macos-13 runners that
+# cargo-dist 0.21 picks by default. A job that asks for a removed runner waits
+# forever, so every target names a runner that still exists.
+[workspace.metadata.dist.github-custom-runners]
+x86_64-unknown-linux-gnu = "ubuntu-22.04"
+x86_64-unknown-linux-musl = "ubuntu-22.04"
+aarch64-apple-darwin = "macos-15"
+x86_64-apple-darwin = "macos-15-intel"
+x86_64-pc-windows-msvc = "windows-2022"

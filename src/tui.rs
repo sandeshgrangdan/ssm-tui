@@ -67,6 +67,14 @@ impl Tui {
     }
     // ANCHOR_END: tui_draw
 
+    /// Draws one frame that says what is being done ("Saving..."), right
+    /// before a call to AWS that the key loop waits for.
+    pub fn draw_busy(&mut self, app: &mut App, label: &str) {
+        app.busy = Some(label.to_string());
+        let _ = self.draw(app);
+        app.busy = None;
+    }
+
     // ANCHOR: tui_exit
     /// Resets the terminal interface.
     ///
@@ -88,6 +96,8 @@ impl Tui {
     }
 
     pub fn init_vim(&mut self) -> Result<()> {
+        // The editor gets the mouse while it is open.
+        let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
         ratatui::restore();
 
         Ok(())
@@ -95,6 +105,7 @@ impl Tui {
 
     pub fn exit_vim(&mut self) -> Result<()> {
         self.terminal = ratatui::init();
+        let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
 
         Ok(())
     }

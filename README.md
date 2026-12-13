@@ -1,12 +1,22 @@
-# AWS Systems Manager - Parameter Store TUI Client
+# ssm-tui - AWS Parameter Store and Secrets Manager in your terminal
 
-This project serves as a learning exercise in [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/), [Channels](https://tokio.rs/tokio/tutorial/channels), and TUI (Terminal User Interface) programming. It is a DevOps tool used to manages existing Parameter Store with a Terminal User Interface (TUI), utilizing technologies such as Tokio, Ratatui and Vim.
+A terminal UI (TUI) to browse, search, create, edit and delete **AWS Systems Manager Parameter Store** parameters and **AWS Secrets Manager** secrets, without leaving the keyboard. Built with [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/) and [Ratatui](https://ratatui.rs/).
 
-<img width="1166" alt="Screenshot 2024-08-17 at 10 50 15 PM" src="https://github.com/user-attachments/assets/2ef5e441-6b99-4eea-86b2-b553bb788cea">
+<img width="1166" alt="Screenshot 2024-08-17 at 10 50 15 PM" src="https://github.com/user-attachments/assets/2ef5e441-6b99-4eea-86b2-b553bb788cea">
+
+## What you can do
+
+- **Parameter Store:** list, filter by name or content, add, edit in your editor, delete.
+- **Secrets Manager:** list, view, create, edit and delete secrets, with a key/value form like the AWS console.
+- **Switch** between the two services with `Tab`.
+- **Mouse:** scroll with the wheel and click to select.
+- **Stays responsive:** lists load in the background with a spinner, and errors show as a short message instead of closing the TUI.
+
+Press `?` inside the TUI at any time to see the keys for the screen you are on.
 
 ## Prerequisite
 1. [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and [configure](https://docs.aws.amazon.com/cli/latest/userguide/cli-chap-configure.html) AWS CLI.
-2. [Vim](https://github.com/vim/vim)
+2. A terminal editor. ssm-tui opens the one set in `$EDITOR` (for example `export EDITOR=nvim`) and uses [Vim](https://github.com/vim/vim) when `$EDITOR` is not set.
 3. Make sure you have [Rust and Cargo](https://www.rust-lang.org/tools/install) installed (Optional).
 
 **Note**: This project is not suitable for production use. It's designed strictly for educational purposes.
@@ -49,22 +59,125 @@ cd target/release/
 
 ## Usage
 
-```
-$ ssm-tui
+```bash
+ssm-tui                               # default profile and region, opens Parameter Store
+ssm-tui -p my-profile -r us-east-1    # pick an AWS profile and region
+ssm-tui --service sm                  # open Secrets Manager first
 ```
 
 ```
 $ ssm-tui -h
-AWS Systems Manager - Parameter Store TUI Client
+A TUI for AWS SSM Parameter Store and Secrets Manager
 
 Usage: ssm-tui [OPTIONS]
 
 Options:
   -p, --profile <PROFILE>  Name of your AWS profile [default: None]
   -r, --region <REGION>    AWS Region [default: None]
-  -h, --help               Print help
+  -s, --service <SERVICE>  Service to open first: `ps` (Parameter Store) or `sm` (Secrets Manager) [default: ps] [possible values: ps, sm]
+  -h, --help               Print help (see more with '--help')
   -V, --version            Print version
 ```
+
+## The screen
+
+- **Top left:** details of the selected item (type, description, dates...).
+- **Top right:** the main keys, the service on screen, and your profile and region.
+- **Left panel:** the list. **Right panel:** the value of the selected item.
+- **Bottom-right corner:** a spinner while something is loading.
+- **Top-right corner:** short messages, such as "Saved" or an error from AWS. They go away after a few seconds.
+
+## Keys
+
+### Everywhere
+
+| Key | What it does |
+| --- | --- |
+| `Tab` | Switch between Parameter Store and Secrets Manager |
+| `j` `k` / `Down` `Up` | Move in the list, or scroll the value when the right panel is selected |
+| `h` `l` / `Left` `Right` | Select the left or right panel |
+| `/` | Filter the list. `Enter` or `Esc` closes the filter box and keeps the filter |
+| `r` | Reload the list in the background |
+| `?` | Show or hide the help page (`j` `k` or the wheel scroll it) |
+| `Ctrl-c` | Quit |
+
+### Mouse
+
+| Action | What it does |
+| --- | --- |
+| Wheel over the list | Move up and down the list |
+| Wheel over the value | Scroll the value. You don't need to select the panel first |
+| Click | Select a list item or a panel |
+| `Shift` + drag | Select text to copy (the plain drag belongs to the TUI) |
+
+### Parameter Store
+
+| Key | What it does |
+| --- | --- |
+| `e` / `Enter` | Edit the selected parameter in your editor |
+| `a` | Add a parameter. `Up` `Down` switch between name and description, `Ctrl-s` changes the type, `Ctrl-t` changes the tier, `Enter` adds it |
+| `Ctrl-d` | Delete the selected parameter. Type its name and press `Enter` to confirm |
+| `Esc` | Close a form without doing anything |
+
+Good to know:
+
+- **Editing picks the file type for you.** A value that starts with `{` and ends with `}` opens as a `.json` file. Anything else opens as a `.env` file. Your editor then uses the right syntax highlighting.
+- **Nothing is saved unless you change the value.** Close the editor without changes and the parameter is left alone.
+- **After adding,** the filter is cleared, the whole list is shown and the cursor is on the new parameter.
+- **Adding never overwrites.** If the name already exists you get a message and the existing parameter is kept.
+- **The filter looks at names and values,** so you can search for a setting inside a parameter.
+
+### Secrets Manager
+
+Secret values stay hidden until you ask for them, the same as "Retrieve secret value" in the AWS console. Listing secrets only reads their names and details.
+
+| Key | What it does |
+| --- | --- |
+| `v` | Show the selected secret's value, or hide it again |
+| `p` | Switch between the key/value view and the plaintext view |
+| `a` | Store a new secret |
+| `e` / `Enter` | Edit the selected secret (value and description) |
+| `Ctrl-d` | Delete the selected secret, with a 7-30 day waiting period or right away |
+| `Ctrl-r` | Restore a secret that is scheduled for deletion |
+| `/` | Filter by name, description, tags and any value you already showed |
+
+In the new/edit form:
+
+| Key | What it does |
+| --- | --- |
+| `Ctrl-s` | Save |
+| `Tab` / `Down` / `Enter` | Next field |
+| `Shift-Tab` / `Up` | Previous field |
+| `Ctrl-n` / `Ctrl-x` | Add / remove a key/value row |
+| `Ctrl-p` | Switch between key/value pairs and plaintext |
+| `Ctrl-e` | Open the value in your editor (for values with several lines) |
+| `Esc` | Cancel |
+
+Good to know:
+
+- **Key/value pairs are stored as JSON,** like the console does. A secret that is not JSON opens in the plaintext tab.
+- **Deleting is recoverable by default.** The secret is scheduled for deletion and shown struck out in the list. `Ctrl-r` brings it back. `Ctrl-f` in the delete box deletes right away instead, and that can't be undone.
+- **A secret can't be renamed.** The name is fixed once the secret is stored.
+
+## AWS permissions
+
+Your AWS identity needs these actions for the service you use:
+
+| Service | Actions |
+| --- | --- |
+| Parameter Store | `ssm:DescribeParameters`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:PutParameter`, `ssm:DeleteParameter` |
+| Secrets Manager | `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
+
+Encrypted values (SecureString parameters, and secrets with your own KMS key) also need `kms:Decrypt` on that key, and `kms:GenerateDataKey` to write secrets.
+
+If something is missing, the TUI shows the AWS error as a message and keeps running.
+
+## Troubleshooting
+
+- **"Could not list parameters" or "Could not list secrets":** check the profile and region (`-p`, `-r`) and the permissions above.
+- **The wrong editor opens:** set `$EDITOR`, for example `export EDITOR=nvim` in your shell profile.
+- **Can't select text with the mouse:** hold `Shift` while dragging.
+- **A new parameter or secret is missing after a reload:** AWS can take a few seconds to list it. Press `r` again.
 
 ## Setup Instructions (Development)
 
@@ -72,3 +185,4 @@ To get the project up and running, follow these steps:
 
 1. Clone the repository: `git clone git@github.com:sandeshgrangdan/ssm-tui.git`
 2. Start the tui: `cargo run`
+3. Run the tests: `cargo test`

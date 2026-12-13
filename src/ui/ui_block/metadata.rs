@@ -59,16 +59,16 @@ pub fn render_metadata(app: &mut App, f: &mut Frame, layout: Rect) {
                 None => "",
             };
 
-            let modified_date = match &ps_metadata.last_modified_date {
-                Some(date) => date,
-                None => panic!("Error for Datetime"),
-            };
+            // A missing or odd date is shown as "None" instead of stopping
+            // the whole TUI.
+            let datetime: Option<DateTime<Utc>> = ps_metadata
+                .last_modified_date
+                .as_ref()
+                .and_then(|date| DateTime::from_timestamp(date.secs(), date.subsec_nanos()));
 
-            let datetime: DateTime<Utc> =
-                DateTime::from_timestamp(modified_date.secs(), modified_date.subsec_nanos())
-                    .unwrap();
-
-            formatted_date = datetime.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            if let Some(datetime) = datetime {
+                formatted_date = datetime.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            }
         }
         SelectedPsMetadata::None => {}
     }
