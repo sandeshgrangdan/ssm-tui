@@ -1,18 +1,103 @@
-use aws::parameter_store::SsmClient;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use aws::parameter_store::{PsData, SsmClient};
 use aws_sdk_ssm::types::{ParameterTier, ParameterType};
 use clap::Parser;
-use rand::Rng;
 
 use crate::ui::widgets::state_fullist::StatefulList;
 use input::user_input::{
     InputMode::{self, Editing, Normal},
     UserInput,
 };
-use ratatui::widgets::ScrollbarState;
+use ratatui::{layout::Rect, widgets::ScrollbarState};
+
+use secrets::{SecretEntry, SecretsState};
 
 // Public mod
 pub mod aws;
+pub mod editor;
 pub mod input;
+pub mod secrets;
+
+/// The AWS service the TUI is showing.
+#[derive(clap::ValueEnum, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// Systems Manager Parameter Store
+    #[default]
+    #[value(name = "ps", alias = "parameter-store")]
+    ParameterStore,
+    /// Secrets Manager
+    #[value(name = "sm", alias = "secrets-manager")]
+    SecretsManager,
+}
+
+impl Service {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Service::ParameterStore => "Parameter Store",
+            Service::SecretsManager => "Secrets Manager",
+        }
+    }
+
+    pub fn other(&self) -> Service {
+        match self {
+            Service::ParameterStore => Service::SecretsManager,
+            Service::SecretsManager => Service::ParameterStore,
+        }
+    }
+}
+
+/// A short message shown as a toast in the top-right corner. It goes away
+/// on its own after a few seconds.
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub text: String,
+    pub is_error: bool,
+    pub created: Instant,
+}
+
+impl Status {
+    /// Errors stay longer than confirmations, so there is time to read them.
+    pub fn expired(&self) -> bool {
+        let lifetime = if self.is_error { 8 } else { 4 };
+        self.created.elapsed() > Duration::from_secs(lifetime)
+    }
+}
+
+/// The result of a list reload that ran in the background.
+#[derive(Debug)]
+pub enum Loaded {
+    Parameters(Result<PsData, String>),
+    Secrets(Result<Vec<SecretEntry>, String>),
+}
+
+/// A list reload that is still running. The key loop keeps going while it
+/// runs, so the screen can show a spinner instead of freezing.
+#[derive(Debug, Clone)]
+pub struct Loading {
+    pub service: Service,
+    pub started: Instant,
+    /// Say "Reloaded ..." when done (a reload the user asked for).
+    pub announce: bool,
+    slot: Arc<Mutex<Option<Loaded>>>,
+}
+
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// The spinner frame for something that started at `started`.
+pub fn spinner_frame(started: Instant) -> &'static str {
+    SPINNER[(started.elapsed().as_millis() / 80) as usize % SPINNER.len()]
+}
+
+/// Where the two main panels were drawn last, for mouse events.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PanelAreas {
+    pub list: Rect,
+    pub details: Rect,
+}
 
 #[derive(Parser, Debug, Clone)]
 pub enum SelectedTab {
@@ -32,6 +117,10 @@ pub struct Args {
     /// AWS Region.
     #[arg(short, long, default_value_t = String::from("None"))]
     pub region: String,
+
+    /// Service to open first: `ps` (Parameter Store) or `sm` (Secrets Manager).
+    #[arg(short, long, value_enum, default_value_t = Service::ParameterStore)]
+    pub service: Service,
 }
 
 /// Application.
@@ -55,7 +144,24 @@ pub struct App {
     ssm_client: SsmClient,
     pub args: Args,
     pub show_help: bool,
+    /// How far the help page is scrolled, and how far it can go.
+    pub help_scroll: u16,
+    pub help_max_scroll: u16,
     pub input_mode: InputMode,
+    /// Which service is on screen.
+    pub service: Service,
+    pub secrets: SecretsState,
+    pub(crate) sm_client: Option<aws_sdk_secretsmanager::Client>,
+    /// Has the parameter list been fetched at least once?
+    pub ps_loaded: bool,
+    pub status: Option<Status>,
+    /// List reloads running in the background.
+    pub loading: Vec<Loading>,
+    /// A short action in progress ("Saving..."), shown next to the spinner.
+    pub busy: Option<String>,
+    pub areas: PanelAreas,
+    /// Number of lines in the details panel, to stop scrolling at the end.
+    pub details_lines: usize,
 }
 
 // ANCHOR: application_impl
@@ -78,7 +184,18 @@ impl App {
             ps_type: ParameterType::String,
             input_mode: InputMode::Normal,
             ssm_client: SsmClient::None,
+            service: args.service,
+            secrets: SecretsState::new(),
+            sm_client: None,
+            ps_loaded: false,
+            status: None,
+            loading: vec![],
+            busy: None,
+            areas: PanelAreas::default(),
+            details_lines: 0,
             args,
+            help_scroll: 0,
+            help_max_scroll: 0,
             show_help: false, // ssm_client: aws::parameter_store::get_aws_client(args.profile, args.region).await
         }
     }
@@ -113,12 +230,233 @@ impl App {
         self.search.0 = !self.search.0
     }
 
-    fn generate_random_file_name(&self) -> String {
-        let mut rng = rand::thread_rng();
-        let random_string: String = (0..10)
-            .map(|_| rng.sample(rand::distributions::Alphanumeric) as char)
-            .collect();
-        format!("/tmp/{}.txt", random_string) // Creating the file in /tmp directory
+    pub fn set_info(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            is_error: false,
+            created: Instant::now(),
+        });
+    }
+
+    pub fn set_error(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            is_error: true,
+            created: Instant::now(),
+        });
+    }
+
+    /// Scrolls the details panel back to the top.
+    pub fn reset_details_scroll(&mut self) {
+        self.clear_scrol();
+        self.vertical_scroll = 0;
+        self.vertical_scroll_state = self.vertical_scroll_state.position(0);
+    }
+
+    /// Scrolls the details panel by `delta` lines, stopping at both ends.
+    pub fn scroll_details(&mut self, delta: isize) {
+        let last_line = self.details_lines.saturating_sub(1);
+        self.vertical_scroll = self
+            .vertical_scroll
+            .saturating_add_signed(delta)
+            .min(last_line);
+        self.scroll = self.vertical_scroll as u16;
+        self.vertical_scroll_state = self.vertical_scroll_state.position(self.vertical_scroll);
+    }
+
+    /// Moves the list cursor of the service on screen down one item.
+    pub fn list_next(&mut self) {
+        self.reset_details_scroll();
+        match self.service {
+            Service::ParameterStore => self.parameter_stores.next(),
+            Service::SecretsManager => self.secrets.next(),
+        }
+    }
+
+    /// Moves the list cursor of the service on screen up one item.
+    pub fn list_previous(&mut self) {
+        self.reset_details_scroll();
+        match self.service {
+            Service::ParameterStore => self.parameter_stores.previous(),
+            Service::SecretsManager => self.secrets.previous(),
+        }
+    }
+
+    /// Puts the list cursor on item `index` of the service on screen.
+    pub fn list_select(&mut self, index: usize) {
+        let len = match self.service {
+            Service::ParameterStore => self.parameter_stores.display_items.len(),
+            Service::SecretsManager => self.secrets.display_items.len(),
+        };
+        if index >= len {
+            return;
+        }
+        self.reset_details_scroll();
+        match self.service {
+            Service::ParameterStore => self.parameter_stores.state.select(Some(index)),
+            Service::SecretsManager => self.secrets.state.select(Some(index)),
+        }
+    }
+
+    /// Scrolls the help page by `delta` lines, stopping at both ends.
+    pub fn scroll_help(&mut self, delta: i16) {
+        self.help_scroll = self
+            .help_scroll
+            .saturating_add_signed(delta)
+            .min(self.help_max_scroll);
+    }
+
+    pub fn close_help(&mut self) {
+        self.show_help = false;
+        self.help_scroll = 0;
+    }
+
+    /// Is a form, popup or the help open on top of the panels?
+    pub fn popup_open(&self) -> bool {
+        self.show_help
+            || self.add_ps.0
+            || self.add_ps_desc.0
+            || self.delete_ps.0
+            || self.secrets.form.is_some()
+            || self.secrets.delete.open
+    }
+
+    pub fn is_loading(&self, service: Service) -> bool {
+        self.loading.iter().any(|load| load.service == service)
+    }
+
+    /// Reloads a service's list in the background. Does nothing when that
+    /// list is already being reloaded.
+    pub fn start_load(&mut self, service: Service, announce: bool) {
+        if self.is_loading(service) {
+            return;
+        }
+
+        let slot = Arc::new(Mutex::new(None));
+        let result = slot.clone();
+
+        match service {
+            Service::ParameterStore => {
+                let Some(client) = self.ssm_client() else {
+                    self.set_error("The AWS client is not ready.");
+                    return;
+                };
+                tokio::spawn(async move {
+                    let loaded = aws::parameter_store::fetch_ps(&client).await;
+                    if let Ok(mut slot) = result.lock() {
+                        *slot = Some(Loaded::Parameters(loaded));
+                    }
+                });
+            }
+            Service::SecretsManager => {
+                let Some(client) = self.sm_client.clone() else {
+                    self.set_error("The AWS client is not ready.");
+                    return;
+                };
+                tokio::spawn(async move {
+                    let loaded = aws::secrets_manager::list_secrets(&client).await;
+                    if let Ok(mut slot) = result.lock() {
+                        *slot = Some(Loaded::Secrets(loaded));
+                    }
+                });
+            }
+        }
+
+        self.loading.push(Loading {
+            service,
+            started: Instant::now(),
+            announce,
+            slot,
+        });
+    }
+
+    /// Called on every pass of the main loop: takes in finished reloads and
+    /// removes a toast that was shown long enough.
+    pub fn tick(&mut self) {
+        if self.status.as_ref().is_some_and(Status::expired) {
+            self.status = None;
+        }
+
+        let mut index = 0;
+        while index < self.loading.len() {
+            let loaded = self.loading[index]
+                .slot
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take());
+            match loaded {
+                Some(loaded) => {
+                    let load = self.loading.remove(index);
+                    self.apply_loaded(loaded, load.announce);
+                }
+                None => index += 1,
+            }
+        }
+    }
+
+    /// Puts a finished reload on screen, or says why it failed.
+    pub fn apply_loaded(&mut self, loaded: Loaded, announce: bool) {
+        match loaded {
+            Loaded::Parameters(Ok((ps_metadata, ps_values, items))) => {
+                let selected = self.selected_ps_name().cloned();
+                let count = items.len();
+
+                self.parameter_stores.ps_values = ps_values;
+                self.parameter_stores.ps_metadata = ps_metadata;
+                self.parameter_stores.items = items;
+                self.ps_loaded = true;
+                self.set_ps_list();
+
+                // Stay on the same parameter when it is still there.
+                if let Some(name) = selected {
+                    let stores = &mut self.parameter_stores;
+                    if let Some(index) = stores.display_items.iter().position(|i| *i == name) {
+                        stores.state.select(Some(index));
+                    }
+                }
+                if announce {
+                    self.set_info(format!("Reloaded {count} parameters."));
+                }
+            }
+            Loaded::Secrets(Ok(entries)) => {
+                let selected = self.secrets.selected_name().cloned();
+                let count = entries.len();
+
+                self.secrets.set_entries(entries);
+                self.secrets.apply_filter(&self.search.1.input);
+                if let Some(name) = selected {
+                    self.secrets.select_by_name(&name);
+                }
+                if announce {
+                    self.set_info(format!("Reloaded {count} secrets."));
+                }
+            }
+            Loaded::Parameters(Err(err)) => {
+                self.set_error(format!("Could not list parameters. {err}"))
+            }
+            Loaded::Secrets(Err(err)) => self.set_error(format!("Could not list secrets. {err}")),
+        }
+    }
+
+    /// Fetches the list of the service on screen, if it was not fetched yet.
+    pub fn load_current_service(&mut self) {
+        let loaded = match self.service {
+            Service::ParameterStore => self.ps_loaded,
+            Service::SecretsManager => self.secrets.loaded,
+        };
+        if !loaded {
+            self.start_load(self.service, false);
+        }
+    }
+
+    /// Switches between Parameter Store and Secrets Manager.
+    pub fn switch_service(&mut self) {
+        self.service = self.service.other();
+        self.selected_tab = SelectedTab::List;
+        // A filter typed for one service should not hide the other's list.
+        self.search.1.submit_message();
+        self.reset_details_scroll();
+        self.load_current_service();
     }
 }
 // ANCHOR_END: application_impl
@@ -152,6 +490,151 @@ mod tests {
         let mut app = App::new(Args::parse());
         app.clear_scrol();
         assert_eq!(app.scroll, 0);
+    }
+
+    #[test]
+    fn starts_on_parameter_store() {
+        let app = App::new(Args::default());
+        assert_eq!(app.service, Service::ParameterStore);
+        assert_eq!(app.service.other(), Service::SecretsManager);
+        assert_eq!(app.service.other().other(), Service::ParameterStore);
+    }
+
+    #[test]
+    fn service_flag_picks_the_first_screen() {
+        let args = Args::parse_from(["ssm-tui", "--service", "sm"]);
+        assert_eq!(App::new(args).service, Service::SecretsManager);
+        let args = Args::parse_from(["ssm-tui", "-s", "secrets-manager"]);
+        assert_eq!(args.service, Service::SecretsManager);
+        let args = Args::parse_from(["ssm-tui"]);
+        assert_eq!(args.service, Service::ParameterStore);
+    }
+
+    #[test]
+    fn status_messages() {
+        let mut app = App::new(Args::default());
+        app.set_error("boom");
+        let status = app.status.clone().unwrap();
+        assert_eq!((status.text.as_str(), status.is_error), ("boom", true));
+        app.set_info("ok");
+        assert!(!app.status.unwrap().is_error);
+    }
+
+    #[test]
+    fn toasts_expire_and_errors_stay_longer() {
+        let mut app = App::new(Args::default());
+        app.set_info("saved");
+        app.tick();
+        assert!(app.status.is_some());
+
+        let five_seconds_ago = Instant::now() - Duration::from_secs(5);
+        app.status.as_mut().unwrap().created = five_seconds_ago;
+        app.tick();
+        assert!(app.status.is_none());
+
+        app.set_error("failed");
+        app.status.as_mut().unwrap().created = five_seconds_ago;
+        app.tick();
+        assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn details_scroll_stops_at_both_ends() {
+        let mut app = App::new(Args::default());
+        app.details_lines = 10;
+        app.scroll_details(-3);
+        assert_eq!(app.vertical_scroll, 0);
+        app.scroll_details(3);
+        assert_eq!(app.vertical_scroll, 3);
+        app.scroll_details(100);
+        assert_eq!(app.vertical_scroll, 9);
+    }
+
+    #[test]
+    fn a_finished_reload_keeps_the_cursor_on_the_same_secret() {
+        let mut app = App::new(Args::default());
+        let entry = |name: &str| SecretEntry {
+            name: name.to_string(),
+            ..SecretEntry::default()
+        };
+        app.apply_loaded(Loaded::Secrets(Ok(vec![entry("b"), entry("c")])), false);
+        app.secrets.select_by_name("c");
+        assert!(app.status.is_none());
+
+        app.apply_loaded(
+            Loaded::Secrets(Ok(vec![entry("a"), entry("b"), entry("c")])),
+            true,
+        );
+        assert_eq!(app.secrets.selected_name().unwrap(), "c");
+        assert_eq!(app.status.unwrap().text, "Reloaded 3 secrets.");
+    }
+
+    #[test]
+    fn a_failed_reload_becomes_an_error_toast_and_keeps_the_list() {
+        let mut app = App::new(Args::default());
+        app.parameter_stores.items = vec!["/a".into()];
+        app.apply_loaded(Loaded::Parameters(Err("AccessDenied".into())), true);
+        let status = app.status.clone().unwrap();
+        assert!(status.is_error);
+        assert_eq!(status.text, "Could not list parameters. AccessDenied");
+        assert_eq!(app.parameter_stores.items, vec!["/a"]);
+        assert!(!app.ps_loaded);
+    }
+
+    #[test]
+    fn a_finished_reload_fills_the_parameter_list() {
+        let mut app = App::new(Args::default());
+        let items = vec!["/a".to_string(), "/b".to_string()];
+        app.apply_loaded(Loaded::Parameters(Ok((vec![], vec![], items))), true);
+        assert!(app.ps_loaded);
+        assert_eq!(app.parameter_stores.display_items, vec!["/a", "/b"]);
+        assert_eq!(app.status.unwrap().text, "Reloaded 2 parameters.");
+    }
+
+    #[test]
+    fn list_cursor_follows_the_service_on_screen() {
+        let mut app = App::new(Args::default());
+        app.parameter_stores.items = vec!["/a".into(), "/b".into()];
+        app.set_ps_list();
+        app.list_next();
+        app.list_next();
+        assert_eq!(app.selected_ps_name().unwrap(), "/b");
+        app.list_select(0);
+        assert_eq!(app.selected_ps_name().unwrap(), "/a");
+        app.list_select(7);
+        assert_eq!(app.selected_ps_name().unwrap(), "/a");
+        assert!(app.secrets.selected_name().is_none());
+    }
+
+    #[test]
+    fn help_scroll_stops_at_both_ends_and_resets_on_close() {
+        let mut app = App::new(Args::default());
+        app.show_help = true;
+        app.help_max_scroll = 5;
+        app.scroll_help(-1);
+        assert_eq!(app.help_scroll, 0);
+        app.scroll_help(3);
+        app.scroll_help(10);
+        assert_eq!(app.help_scroll, 5);
+        app.close_help();
+        assert_eq!((app.show_help, app.help_scroll), (false, 0));
+    }
+
+    #[test]
+    fn popups_are_detected() {
+        let mut app = App::new(Args::default());
+        assert!(!app.popup_open());
+        app.show_help = true;
+        assert!(app.popup_open());
+    }
+
+    #[test]
+    fn reset_details_scroll() {
+        let mut app = App::new(Args::default());
+        app.scroll = 4;
+        app.vertical_scroll = 4;
+        app.reset_details_scroll();
+        assert_eq!((app.scroll, app.vertical_scroll), (0, 0));
     }
 
     #[test]

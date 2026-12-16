@@ -1,21 +1,23 @@
-use std::{
-    collections::BTreeSet, env, fs::{self, File}, io::{self, Write}, process::Command
-};
+use std::{collections::BTreeSet, time::SystemTime};
 
 use aws_config::{
     meta::region::RegionProviderChain,
     profile::ProfileFileRegionProvider,
-    {BehaviorVersion, Region},
+    SdkConfig, {BehaviorVersion, Region},
 };
 use aws_sdk_ssm::{
     primitives::DateTime,
     types::{ParameterMetadata, ParameterStringFilter, ParameterTier, ParameterType},
-    Client, Error,
+    Client,
 };
 use ratatui::text::Line;
 
 use crate::app::App;
-use crate::app::{aws, input::user_input::InputMode};
+use crate::app::{
+    aws::{self, error_text},
+    editor,
+    input::user_input::InputMode,
+};
 
 // ANCHOR: application
 #[derive(Debug, Clone)]
@@ -51,53 +53,54 @@ pub struct ParameterStoreMetadata {
 }
 
 pub async fn get_aws_client(profile: String, region: String) -> Client {
+    Client::new(&load_sdk_config(profile, region).await)
+}
+
+/// Loads the AWS settings (credentials and region) shared by every service
+/// client.
+pub async fn load_sdk_config(profile: String, region: String) -> SdkConfig {
     let default_region = "us-east-1";
     if profile == *"None" {
-        Client::new(
-            &aws_config::defaults(BehaviorVersion::latest())
-                .region(if region != *"None" {
-                    RegionProviderChain::first_try(Region::new(region))
-                        .or_default_provider()
-                        .or_else(Region::new(default_region))
-                } else {
-                    RegionProviderChain::default_provider().or_else(Region::new(default_region))
-                })
-                .load()
-                .await,
-        )
-    } else {
-        Client::new(
-            &aws_config::defaults(BehaviorVersion::latest())
-                .region(if region == *"None" {
-                    RegionProviderChain::first_try(
-                        ProfileFileRegionProvider::builder()
-                            .profile_name(profile.clone())
-                            .build(),
-                    )
+        aws_config::defaults(BehaviorVersion::latest())
+            .region(if region != *"None" {
+                RegionProviderChain::first_try(Region::new(region))
                     .or_default_provider()
                     .or_else(Region::new(default_region))
-                } else {
-                    RegionProviderChain::first_try(Region::new(region))
-                        .or_default_provider()
-                        .or_else(Region::new(default_region))
-                })
-                .profile_name(profile)
-                .load()
-                .await,
-        )
+            } else {
+                RegionProviderChain::default_provider().or_else(Region::new(default_region))
+            })
+            .load()
+            .await
+    } else {
+        aws_config::defaults(BehaviorVersion::latest())
+            .region(if region == *"None" {
+                RegionProviderChain::first_try(
+                    ProfileFileRegionProvider::builder()
+                        .profile_name(profile.clone())
+                        .build(),
+                )
+                .or_default_provider()
+                .or_else(Region::new(default_region))
+            } else {
+                RegionProviderChain::first_try(Region::new(region))
+                    .or_default_provider()
+                    .or_else(Region::new(default_region))
+            })
+            .profile_name(profile)
+            .load()
+            .await
     }
 }
 
-pub async fn fetch_ps(
-    client: &Client,
-) -> Result<
-    (
-        Vec<ParameterMetadata>,
-        Vec<ParameterStoreMetadata>,
-        Vec<String>,
-    ),
-    Error,
-> {
+/// Everything a full reload of the parameter list brings back: metadata,
+/// values and names.
+pub type PsData = (
+    Vec<ParameterMetadata>,
+    Vec<ParameterStoreMetadata>,
+    Vec<String>,
+);
+
+pub async fn fetch_ps(client: &Client) -> Result<PsData, String> {
     let mut parameters_data: Vec<ParameterMetadata> = vec![];
 
     let mut next_token: Option<String> = None;
@@ -108,7 +111,8 @@ pub async fn fetch_ps(
             .max_results(50)
             .set_next_token(next_token)
             .send()
-            .await?;
+            .await
+            .map_err(|err| error_text(&err))?;
 
         if let Some(metadata) = request.parameters {
             parameters_data.extend(metadata);
@@ -179,20 +183,19 @@ pub async fn fetch_ps(
     Ok((parameters_data, fn_output, items))
 }
 
-pub async fn get_ps_value(name: &String, client: &Client) -> Result<String, Error> {
-    let result = client
+pub async fn get_ps_value(name: &str, client: &Client) -> Result<String, String> {
+    let output = client
         .get_parameter()
         .name(name)
         .with_decryption(true)
         .send()
-        .await?
-        .parameter()
-        .unwrap()
-        .value()
-        .unwrap()
-        .to_string();
+        .await
+        .map_err(|err| error_text(&err))?;
 
-    Ok(result)
+    Ok(output
+        .parameter
+        .and_then(|parameter| parameter.value)
+        .unwrap_or_default())
 }
 
 pub async fn put_parameter(
@@ -200,94 +203,118 @@ pub async fn put_parameter(
     edited_value: String,
     ps_type: ParameterType,
     ps_tier: ParameterTier,
+    description: Option<&str>,
+    overwrite: bool,
     client: &Client,
-) -> Result<(), Error> {
+) -> Result<(), String> {
     client
         .put_parameter()
         .name(parameter_name)
         .value(edited_value)
-        .overwrite(true)
+        .overwrite(overwrite)
         .r#type(ps_type)
         .tier(ps_tier)
+        .set_description(description.map(str::to_string))
         .send()
-        .await?;
+        .await
+        .map_err(|err| error_text(&err))?;
 
     Ok(())
 }
 
+/// Looks up one parameter's metadata. `DescribeParameters` can return an
+/// empty page together with a next token, so every page is checked.
 pub async fn get_ps_metadata(parameter_name: &str, client: &Client) -> PsMetadata {
-    let mut result = PsMetadata::None;
-
-    let filter = ParameterStringFilter::builder()
+    let Ok(filter) = ParameterStringFilter::builder()
         .key("Name")
         .values(parameter_name)
-        .build();
-
-    let filter = match filter {
-        Ok(filter_string) => filter_string,
-        _ => panic!(""),
+        .build()
+    else {
+        return PsMetadata::None;
     };
 
-    let response = client
-        .describe_parameters()
-        .parameter_filters(filter)
-        .send()
-        .await
-        .unwrap();
+    let mut next_token: Option<String> = None;
 
-    if let Some(metadatas) = response.parameters {
-        for data in metadatas {
-            if let Some(name) = &data.name {
-                if *name == *parameter_name {
-                    result = PsMetadata::Data(Box::new(data));
-                    break;
-                }
-            }
+    loop {
+        let Ok(response) = client
+            .describe_parameters()
+            .parameter_filters(filter.clone())
+            .set_next_token(next_token)
+            .send()
+            .await
+        else {
+            return PsMetadata::None;
+        };
+
+        let found = response
+            .parameters
+            .unwrap_or_default()
+            .into_iter()
+            .find(|data| data.name.as_deref() == Some(parameter_name));
+        if let Some(data) = found {
+            return PsMetadata::Data(Box::new(data));
         }
-    };
-    result
+
+        next_token = response.next_token;
+        if next_token.is_none() {
+            return PsMetadata::None;
+        }
+    }
+}
+
+/// The file extension to edit a parameter value with, so that the editor
+/// picks the right syntax: JSON when the value is wrapped in `{` `}`,
+/// otherwise `.env`.
+pub fn editor_extension(value: &str) -> &'static str {
+    let value = value.trim();
+    if value.starts_with('{') && value.ends_with('}') {
+        "json"
+    } else {
+        "env"
+    }
 }
 
 impl App {
     pub async fn set_ssm_client(&mut self) {
-        self.ssm_client = SsmClient::Client(
-            aws::parameter_store::get_aws_client(
-                self.args.profile.clone(),
-                self.args.region.clone(),
-            )
-            .await,
+        let config = aws::parameter_store::load_sdk_config(
+            self.args.profile.clone(),
+            self.args.region.clone(),
         )
+        .await;
+
+        self.ssm_client = SsmClient::Client(Client::new(&config));
+        self.sm_client = Some(aws_sdk_secretsmanager::Client::new(&config));
     }
 
-    pub async fn fetch_ps_data(&mut self) {
-        if let SsmClient::Client(client) = &self.ssm_client {
-            match aws::parameter_store::fetch_ps(client).await {
-                Ok((ps_metadata, ps_values, items)) => {
-                    self.parameter_stores.ps_values = ps_values;
-                    self.parameter_stores.ps_metadata = ps_metadata;
-                    self.parameter_stores.items = items.clone();
-                    self.parameter_stores.display_items = items;
-                }
-                Err(err) => println!("{:?}", err),
-            };
+    pub(crate) fn ssm_client(&self) -> Option<Client> {
+        match &self.ssm_client {
+            SsmClient::Client(client) => Some(client.clone()),
+            SsmClient::None => None,
         }
+    }
+
+    /// The name of the parameter under the cursor.
+    pub fn selected_ps_name(&self) -> Option<&String> {
+        self.parameter_stores
+            .state
+            .selected()
+            .and_then(|index| self.parameter_stores.display_items.get(index))
     }
 
     pub fn get_selected_ps_data(&mut self) -> SelectedPsMetadata {
         let selected_ps_index = self.parameter_stores.state.selected().unwrap_or_default();
 
-        if !self.parameter_stores.display_items.is_empty() {
-            let ps_name = &self.parameter_stores.display_items[selected_ps_index];
-
+        if let Some(ps_name) = self.parameter_stores.display_items.get(selected_ps_index) {
             let metadata = self
                 .parameter_stores
                 .ps_metadata
                 .iter()
                 .find(|param| param.name.as_deref() == Some(ps_name));
 
-            let metadata = match metadata {
-                Some(data) => data,
-                _ => panic!(""),
+            // A parameter without metadata is shown as "no data" instead of
+            // stopping the whole TUI.
+            let Some(metadata) = metadata else {
+                return SelectedPsMetadata::None;
             };
 
             let value = self
@@ -306,6 +333,7 @@ impl App {
 
             let lines: Vec<Line> = value.lines().map(Line::from).collect();
 
+            self.details_lines = lines.len();
             self.vertical_scroll_state = self.vertical_scroll_state.content_length(lines.len());
 
             return SelectedPsMetadata::Data(metadata, lines, ps_name);
@@ -338,75 +366,77 @@ impl App {
         default_value
     }
 
-    pub async fn launch_vim(&mut self) -> io::Result<()> {
-        let selected_ps_index = self.parameter_stores.state.selected().unwrap_or_default();
+    /// Opens the selected parameter in `$EDITOR` and saves it when it changed.
+    /// The temporary file is `.json` or `.env`, depending on the value.
+    pub async fn launch_vim(&mut self) -> Result<(), String> {
+        let Some(ps_name) = self.selected_ps_name().cloned() else {
+            return Ok(());
+        };
+        let client = self
+            .ssm_client()
+            .ok_or_else(|| String::from("The AWS client is not ready."))?;
 
-        if self.parameter_stores.display_items.len() as u16 == 0 {
+        let ps_value = aws::parameter_store::get_ps_value(&ps_name, &client)
+            .await
+            .map_err(|err| format!("Could not read `{ps_name}`. {err}"))?;
+
+        let edited_value = editor::edit_text(&ps_value, editor_extension(&ps_value))
+            .map_err(|err| format!("Could not open the editor. {err}"))?;
+        let edited_value = edited_value.trim().to_string();
+
+        if edited_value == ps_value.trim() {
             return Ok(());
         }
-
-        let ps_name = &self.parameter_stores.display_items[selected_ps_index];
-
-        if let SsmClient::Client(client) = &self.ssm_client {
-            if let Ok(ps_value) = aws::parameter_store::get_ps_value(ps_name, client).await {
-                let temp_file_path = &self.generate_random_file_name();
-
-                let mut file = File::create(temp_file_path)?;
-                file.write_all(ps_value.as_bytes())?;
-                drop(file);
-
-                let editor = env::var("EDITOR").unwrap_or_else(|_| "vim".to_string());
-
-                Command::new(editor)
-                    .arg(temp_file_path) // Specify the file you want to edit with Vim
-                    .status()?;
-
-                let edited_value = fs::read_to_string(temp_file_path)?;
-                let edited_value = edited_value.trim().to_string();
-
-                fs::remove_file(temp_file_path)?;
-
-                if edited_value != ps_value.trim() {
-                    if let Some(param) = self
-                        .parameter_stores
-                        .ps_values
-                        .iter_mut()
-                        .find(|param| param.name.as_deref() == Some(ps_name))
-                    {
-                        param.value = Some(edited_value.to_string());
-
-                        if let Some(ps_type) = &param.store_type {
-                            if let Some(index) = self
-                                .parameter_stores
-                                .ps_metadata
-                                .iter()
-                                .position(|param| param.name.as_deref() == Some(ps_name))
-                            {
-                                if let Some(ps_tier) =
-                                    &self.parameter_stores.ps_metadata[index].tier
-                                {
-                                    aws::parameter_store::put_parameter(
-                                        ps_name,
-                                        edited_value,
-                                        ps_type.clone(),
-                                        ps_tier.clone(),
-                                        client,
-                                    )
-                                    .await
-                                    .unwrap();
-
-                                    if let aws::parameter_store::PsMetadata::Data(data) =
-                                        aws::parameter_store::get_ps_metadata(ps_name, client).await
-                                    {
-                                        self.parameter_stores.ps_metadata[index] = *data;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if edited_value.is_empty() {
+            return Err(String::from("The value is empty. Nothing was saved."));
         }
+
+        let ps_type = self
+            .parameter_stores
+            .ps_values
+            .iter()
+            .find(|param| param.name.as_deref() == Some(&ps_name))
+            .and_then(|param| param.store_type.clone())
+            .unwrap_or(ParameterType::String);
+
+        let metadata_index = self
+            .parameter_stores
+            .ps_metadata
+            .iter()
+            .position(|param| param.name.as_deref() == Some(&ps_name));
+        let ps_tier = metadata_index
+            .and_then(|index| self.parameter_stores.ps_metadata[index].tier.clone())
+            .unwrap_or(ParameterTier::Standard);
+
+        aws::parameter_store::put_parameter(
+            &ps_name,
+            edited_value.clone(),
+            ps_type,
+            ps_tier,
+            None,
+            true,
+            &client,
+        )
+        .await
+        .map_err(|err| format!("Could not save `{ps_name}`. {err}"))?;
+
+        if let Some(param) = self
+            .parameter_stores
+            .ps_values
+            .iter_mut()
+            .find(|param| param.name.as_deref() == Some(&ps_name))
+        {
+            param.value = Some(edited_value);
+        }
+
+        if let (Some(index), PsMetadata::Data(data)) = (
+            metadata_index,
+            aws::parameter_store::get_ps_metadata(&ps_name, &client).await,
+        ) {
+            self.parameter_stores.ps_metadata[index] = *data;
+        }
+
+        self.set_info(format!("Saved `{ps_name}`."));
         Ok(())
     }
 
@@ -417,14 +447,23 @@ impl App {
         } else {
             self.parameter_stores.list_title = self.search.1.input.to_string();
 
-            let filter_from_content: Vec<String> = self.parameter_stores
-                .ps_values.iter()
-                .filter(|value| value.value.clone().unwrap_or(String::new()).to_lowercase().contains(&self.search.1.input.trim().to_lowercase()))
+            let filter_from_content: Vec<String> = self
+                .parameter_stores
+                .ps_values
+                .iter()
+                .filter(|value| {
+                    value
+                        .value
+                        .clone()
+                        .unwrap_or(String::new())
+                        .to_lowercase()
+                        .contains(&self.search.1.input.trim().to_lowercase())
+                })
                 .map(|p| p.name.clone().unwrap_or(String::new()))
                 .collect();
 
-            let filter_list: Vec<String>  = self
-            .parameter_stores
+            let filter_list: Vec<String> = self
+                .parameter_stores
                 .items
                 .iter()
                 .filter(|name| {
@@ -435,128 +474,233 @@ impl App {
                 .cloned()
                 .collect();
 
-            let merged: Vec<String> = filter_from_content.into_iter()
-                .chain(filter_list.into_iter())   // Merge iterators
-                .collect::<BTreeSet<_>>()  // Remove duplicates & sort
+            let merged: Vec<String> = filter_from_content
+                .into_iter()
+                .chain(filter_list.into_iter()) // Merge iterators
+                .collect::<BTreeSet<_>>() // Remove duplicates & sort
                 .into_iter()
                 .collect();
 
             self.parameter_stores.display_items = merged;
         }
+
+        // Keep the selection inside the (possibly shorter) list.
+        let len = self.parameter_stores.display_items.len();
+        match self.parameter_stores.state.selected() {
+            Some(_) if len == 0 => self.parameter_stores.state.select(None),
+            Some(index) if index >= len => self.parameter_stores.state.select(Some(len - 1)),
+            _ => {}
+        }
     }
 
+    /// Stores the parameter typed in the add form, then shows the whole list
+    /// with the new parameter selected. On a problem the form stays open and
+    /// a message says why.
     pub async fn add(&mut self) {
-        if let SsmClient::Client(client) = &self.ssm_client {
-            aws::parameter_store::put_parameter(
-                &self.add_ps.1.input,
-                String::from("{}"),
-                self.ps_type.clone(),
-                self.ps_tier.clone(),
-                &client.clone(),
-            )
-            .await
-            .unwrap();
-
-            let new_ps_data = client
-                .clone()
-                .get_parameter()
-                .name(&self.add_ps.1.input)
-                .with_decryption(true)
-                .send()
-                .await
-                .unwrap();
-
-            if let Some(param) = new_ps_data.parameter() {
-                if let Some(index) = self
-                    .parameter_stores
-                    .ps_values
-                    .iter()
-                    .position(|param| param.name.as_deref() == Some(&self.add_ps.1.input))
-                {
-                    self.parameter_stores.ps_values[index] = ParameterStoreMetadata {
-                        name: param.name.clone(),
-                        arn: param.arn.clone(),
-                        value: param.value.clone(),
-                        store_type: param.r#type.clone(),
-                        version: param.version,
-                        last_modified_date: param.last_modified_date,
-                    };
-                } else {
-                    self.parameter_stores
-                        .ps_values
-                        .push(ParameterStoreMetadata {
-                            name: param.name.clone(),
-                            arn: param.arn.clone(),
-                            value: param.value.clone(),
-                            store_type: param.r#type.clone(),
-                            version: param.version,
-                            last_modified_date: param.last_modified_date,
-                        });
-                }
-            };
-            if let aws::parameter_store::PsMetadata::Data(data) =
-                aws::parameter_store::get_ps_metadata(&self.add_ps.1.input, client).await
-            {
-                self.parameter_stores.ps_metadata.push(*data);
-            }
-
-            self.search.1.input = String::new();
-            self.parameter_stores
-                .items
-                .push(self.add_ps.1.input.to_owned());
-
-            self.parameter_stores
-                .display_items
-                .push(self.add_ps.1.input.to_owned());
-
-            if let Some(index) = self
-                .parameter_stores
-                .display_items
-                .iter()
-                .position(|param| param == &self.add_ps.1.input)
-            {
-                if index > 0 {
-                    self.parameter_stores.state.select(Some(index));
-                } else {
-                    self.parameter_stores.state.select(None);
-                }
-                self.add_ps.0 = false;
-                self.add_ps_desc.0 = false;
-                self.add_ps.1.input = String::new();
-                self.add_ps_desc.1.input = String::new();
-                self.input_mode = InputMode::Normal;
-            }
+        let name = self.add_ps.1.input.trim().to_string();
+        if name.is_empty() || name == "/" {
+            self.set_error("Enter a parameter name.");
+            return;
         }
+        let Some(client) = self.ssm_client() else {
+            self.set_error("The AWS client is not ready.");
+            return;
+        };
+        let description = self.add_ps_desc.1.input.trim().to_string();
+        let description = (!description.is_empty()).then_some(description);
+
+        // `overwrite` is off: adding must never replace an existing parameter.
+        if let Err(err) = aws::parameter_store::put_parameter(
+            &name,
+            String::from("{}"),
+            self.ps_type.clone(),
+            self.ps_tier.clone(),
+            description.as_deref(),
+            false,
+            &client,
+        )
+        .await
+        {
+            self.set_error(format!("Could not add `{name}`. {err}"));
+            return;
+        }
+
+        // Read the new parameter back. If AWS is slow to show it, fall back
+        // to what was just sent so the list is still complete.
+        let created = client
+            .get_parameter()
+            .name(&name)
+            .with_decryption(true)
+            .send()
+            .await
+            .ok()
+            .and_then(|output| output.parameter);
+
+        let value = match created {
+            Some(param) => ParameterStoreMetadata {
+                name: Some(name.clone()),
+                arn: param.arn,
+                value: param.value,
+                store_type: param.r#type,
+                version: param.version,
+                last_modified_date: param.last_modified_date,
+            },
+            None => ParameterStoreMetadata {
+                name: Some(name.clone()),
+                arn: None,
+                value: Some(String::from("{}")),
+                store_type: Some(self.ps_type.clone()),
+                version: 1,
+                last_modified_date: None,
+            },
+        };
+
+        let metadata = match aws::parameter_store::get_ps_metadata(&name, &client).await {
+            PsMetadata::Data(data) => *data,
+            PsMetadata::None => ParameterMetadata::builder()
+                .name(&name)
+                .r#type(self.ps_type.clone())
+                .tier(self.ps_tier.clone())
+                .version(1)
+                .set_description(description)
+                .last_modified_date(DateTime::from(SystemTime::now()))
+                .build(),
+        };
+
+        let stores = &mut self.parameter_stores;
+        match stores
+            .ps_values
+            .iter_mut()
+            .find(|param| param.name.as_deref() == Some(&name))
+        {
+            Some(existing) => *existing = value,
+            None => stores.ps_values.push(value),
+        }
+        match stores
+            .ps_metadata
+            .iter_mut()
+            .find(|param| param.name.as_deref() == Some(&name))
+        {
+            Some(existing) => *existing = metadata,
+            None => stores.ps_metadata.push(metadata),
+        }
+        if !stores.items.contains(&name) {
+            stores.items.push(name.clone());
+        }
+
+        // Clear the filter so the whole list is shown, then put the cursor on
+        // the new parameter.
+        self.search.1.submit_message();
+        self.set_ps_list();
+        let index = self
+            .parameter_stores
+            .display_items
+            .iter()
+            .position(|item| item == &name);
+        self.parameter_stores.state.select(index);
+        self.selected_tab = crate::app::SelectedTab::List;
+        self.reset_details_scroll();
+
+        self.add_ps.0 = false;
+        self.add_ps_desc.0 = false;
+        self.add_ps.1.submit_message();
+        self.add_ps_desc.1.submit_message();
+        self.input_mode = InputMode::Normal;
+        self.set_info(format!("Added `{name}`."));
     }
 
-    pub async fn delete_ps(&mut self) {
-        if let SsmClient::Client(client) = &self.ssm_client {
-            client
-                .delete_parameter()
-                .name(self.delete_ps.1.input.clone())
-                .send()
-                .await
-                .unwrap();
+    /// Deletes the parameter typed in the delete popup. Returns false when
+    /// AWS refused, with a message saying why.
+    pub async fn delete_ps(&mut self) -> bool {
+        let name = self.delete_ps.1.input.clone();
+        let Some(client) = self.ssm_client() else {
+            self.set_error("The AWS client is not ready.");
+            return false;
+        };
 
-            self.parameter_stores
-                .items
-                .retain(|item| item != &self.delete_ps.1.input);
-
-            self.parameter_stores
-                .display_items
-                .retain(|item| item != &self.delete_ps.1.input);
-
-            let selected_index = self.parameter_stores.state.selected();
-
-            if let Some(selected_index) = selected_index {
-                if selected_index > 0 {
-                    self.parameter_stores.state.select(Some(selected_index - 1));
-                } else {
-                    self.parameter_stores.state.select(None);
-                }
-            } else {
-                self.parameter_stores.state.select(None);
-            }
+        if let Err(err) = client.delete_parameter().name(&name).send().await {
+            self.set_error(format!("Could not delete `{name}`. {}", error_text(&err)));
+            return false;
         }
+
+        let stores = &mut self.parameter_stores;
+        stores.items.retain(|item| item != &name);
+        stores.display_items.retain(|item| item != &name);
+        stores
+            .ps_values
+            .retain(|param| param.name.as_deref() != Some(&name));
+        stores
+            .ps_metadata
+            .retain(|param| param.name.as_deref() != Some(&name));
+
+        // Move the cursor to the parameter above the deleted one.
+        let len = stores.display_items.len();
+        let selected = match stores.state.selected() {
+            _ if len == 0 => None,
+            Some(index) => Some(index.saturating_sub(1).min(len - 1)),
+            None => None,
+        };
+        stores.state.select(selected);
+
+        self.reset_details_scroll();
+        self.set_info(format!("Deleted `{name}`."));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Args;
+
+    #[test]
+    fn json_values_are_edited_as_json_and_the_rest_as_env() {
+        assert_eq!(editor_extension(r#"{"a": 1}"#), "json");
+        assert_eq!(editor_extension("  {\n  \"a\": 1\n}\n"), "json");
+        assert_eq!(editor_extension("{}"), "json");
+        assert_eq!(editor_extension("DB_HOST=localhost\nDB_PORT=5432"), "env");
+        assert_eq!(editor_extension("plain"), "env");
+        assert_eq!(editor_extension("{unfinished"), "env");
+        assert_eq!(editor_extension(""), "env");
+    }
+
+    fn app_with(items: &[&str]) -> App {
+        let mut app = App::new(Args::default());
+        app.parameter_stores.items = items.iter().map(|s| s.to_string()).collect();
+        app.set_ps_list();
+        app
+    }
+
+    #[test]
+    fn filter_keeps_the_selection_inside_the_list() {
+        let mut app = app_with(&["/qa/my-app", "/qa/other", "/prod/my-app"]);
+        app.parameter_stores.state.select(Some(2));
+
+        app.search.1.input = String::from("qa/my-app");
+        app.set_ps_list();
+        assert_eq!(app.parameter_stores.display_items, vec!["/qa/my-app"]);
+        assert_eq!(app.parameter_stores.state.selected(), Some(0));
+
+        app.search.1.input = String::from("nothing-matches");
+        app.set_ps_list();
+        assert_eq!(app.parameter_stores.state.selected(), None);
+    }
+
+    #[test]
+    fn a_parameter_without_metadata_does_not_panic() {
+        let mut app = app_with(&["/qa/new"]);
+        app.parameter_stores.state.select(Some(0));
+        assert!(matches!(
+            app.get_selected_ps_data(),
+            SelectedPsMetadata::None
+        ));
+    }
+
+    #[test]
+    fn selected_ps_name_is_none_when_out_of_range() {
+        let mut app = app_with(&["/a"]);
+        assert_eq!(app.selected_ps_name(), None);
+        app.parameter_stores.state.select(Some(0));
+        assert_eq!(app.selected_ps_name().unwrap(), "/a");
     }
 }

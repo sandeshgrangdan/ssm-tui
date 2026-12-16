@@ -69,7 +69,7 @@
 
         <Package Id='*'
             Keywords='Installer'
-            Description='A TUI for interacting with AWS SSM'
+            Description='A TUI for AWS SSM Parameter Store and Secrets Manager'
             Manufacturer='Sandesh Grangdan'
             InstallerVersion='450'
             Languages='1033'

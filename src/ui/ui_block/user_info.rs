@@ -1,4 +1,4 @@
-use crate::app::App;
+use crate::app::{App, Service};
 use ratatui::{
     prelude::*,
     style::{Color, Style},
@@ -6,23 +6,34 @@ use ratatui::{
 };
 
 pub fn render_user_info(app: &mut App, f: &mut Frame, layout: Rect) {
-    let text = vec![
-        "<a>      Add".into(),
-        "<Ctrl-d> Delete".into(),
-        "<?>      Help".into(),
-        "<r>      Reload".into(),
-        "<Ctrl-c> Stop".into(),
-        Line::from(vec![Span::styled(
-            "Use `e` or `Enter` to edit parameter store.",
-            Style::default().fg(Color::Magenta),
-        )]),
-        Line::from(vec![
-            Span::styled("Profile: ", Style::default().fg(Color::LightYellow)),
-            app.args.profile.clone().light_green().bold(),
-            Span::styled(" Region: ", Style::default().fg(Color::LightYellow)),
-            app.args.region.clone().light_green().bold(),
-        ]),
-    ];
+    let mut text: Vec<Line> = match app.service {
+        Service::ParameterStore => vec![
+            "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
+            "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
+            "<Tab> Switch to Secrets Manager".into(),
+            Line::from(vec![Span::styled(
+                "Use `e` or `Enter` to edit parameter store.",
+                Style::default().fg(Color::Magenta),
+            )]),
+        ],
+        Service::SecretsManager => vec![
+            "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
+            "<v> Show/hide value  <p> View mode".into(),
+            "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
+            "<Tab> Switch to Parameter Store".into(),
+        ],
+    };
+
+    text.push(Line::from(vec![
+        Span::styled("Service: ", Style::default().fg(Color::LightYellow)),
+        app.service.label().light_magenta().bold(),
+    ]));
+    text.push(Line::from(vec![
+        Span::styled("Profile: ", Style::default().fg(Color::LightYellow)),
+        app.args.profile.clone().light_green().bold(),
+        Span::styled(" Region: ", Style::default().fg(Color::LightYellow)),
+        app.args.region.clone().light_green().bold(),
+    ]));
 
     f.render_widget(
         Paragraph::new(text)

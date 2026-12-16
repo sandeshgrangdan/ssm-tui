@@ -32,6 +32,23 @@ impl UserInput {
         }
     }
 
+    /// Builds an input that already holds `text`, with the cursor at the end.
+    pub fn with_text(text: &str) -> Self {
+        Self {
+            input: text.to_string(),
+            default_messages: String::from("all"),
+            character_index: text.chars().count(),
+        }
+    }
+
+    pub fn move_cursor_home(&mut self) {
+        self.character_index = 0;
+    }
+
+    pub fn move_cursor_end(&mut self) {
+        self.character_index = self.input.chars().count();
+    }
+
     pub fn move_cursor_left(&mut self) {
         let cursor_moved_left = self.character_index.saturating_sub(1);
         self.character_index = self.clamp_cursor(cursor_moved_left);

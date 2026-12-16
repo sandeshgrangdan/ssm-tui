@@ -2,13 +2,13 @@ use ratatui::{layout::Layout, prelude::*};
 
 mod ui_block;
 pub mod widgets;
-use crate::app::App;
+use crate::app::{App, Service};
 
 pub fn render(app: &mut App, f: &mut Frame) {
     let area = f.area();
     let main_layout = Layout::default()
         .direction(Direction::Vertical)
-        .constraints(vec![Constraint::Length(9), Constraint::Percentage(100)])
+        .constraints(vec![Constraint::Length(9), Constraint::Min(0)])
         .split(area);
 
     let top_layout = Layout::default()
@@ -34,13 +34,29 @@ pub fn render(app: &mut App, f: &mut Frame) {
             main_app_layout[0]
         });
 
-    ui_block::metadata::render_metadata(app, f, top_layout[0]);
+    // Remembered for the mouse: which panel is under the pointer.
+    app.areas.list = layout[0];
+    app.areas.details = layout[1];
+
     ui_block::user_info::render_user_info(app, f, top_layout[1]);
-    ui_block::ps_list::render_ps_list(app, f, layout[0]);
-    // ui_block::modified_user::render_modified_user(app, f, split_left_layout[1]);
-    match app.parameter_stores.state.selected() {
-        Some(_) => ui_block::details::render_details(app, f, layout[1]),
-        None => ui_block::welcome::render_details(app, f, layout[1]),
+    match app.service {
+        Service::ParameterStore => {
+            ui_block::metadata::render_metadata(app, f, top_layout[0]);
+            ui_block::ps_list::render_ps_list(app, f, layout[0]);
+            // ui_block::modified_user::render_modified_user(app, f, split_left_layout[1]);
+            match app.parameter_stores.state.selected() {
+                Some(_) => ui_block::details::render_details(app, f, layout[1]),
+                None => ui_block::welcome::render_details(app, f, layout[1]),
+            }
+        }
+        Service::SecretsManager => {
+            ui_block::sm_metadata::render_metadata(app, f, top_layout[0]);
+            ui_block::sm_list::render_sm_list(app, f, layout[0]);
+            match app.secrets.selected_name() {
+                Some(_) => ui_block::sm_details::render_details(app, f, layout[1]),
+                None => ui_block::welcome::render_details(app, f, layout[1]),
+            }
+        }
     }
     // ui_block::welcome::render_details(app, f, layout[1]);
     // ui_block::details::render_details(app, f, layout[1]);
@@ -56,7 +72,212 @@ pub fn render(app: &mut App, f: &mut Frame) {
         ui_block::delete_ps::render(app, f);
     }
 
+    if app.secrets.form.is_some() {
+        ui_block::sm_form::render(app, f);
+    }
+
+    if app.secrets.delete.open {
+        ui_block::sm_delete::render(app, f);
+    }
+
     if app.show_help {
         ui_block::help::render(app, f);
+    }
+
+    // On top of everything else.
+    ui_block::status::render_loader(app, f);
+    ui_block::status::render_toast(app, f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{
+        secrets::{form::SecretForm, SecretEntry, SecretValue},
+        Args,
+    };
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn secrets_app() -> App {
+        let mut app = App::new(Args {
+            profile: "None".into(),
+            region: "None".into(),
+            service: Service::SecretsManager,
+        });
+        app.secrets.set_entries(vec![
+            SecretEntry {
+                name: "prod/app/db".into(),
+                description: Some("Main database login".into()),
+                tags: vec![("team".into(), "platform".into())],
+                ..SecretEntry::default()
+            },
+            SecretEntry {
+                name: "prod/app/token".into(),
+                ..SecretEntry::default()
+            },
+        ]);
+        app.secrets.apply_filter("");
+        app.secrets.state.select(Some(0));
+        app
+    }
+
+    /// Draws the whole screen and returns it as text, one line per row.
+    fn screen(app: &mut App) -> String {
+        screen_of(app, 120, 40)
+    }
+
+    fn screen_of(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(app, f)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        if std::env::var("SSM_TUI_PRINT_SCREEN").is_ok() {
+            println!("{text}");
+        }
+        text
+    }
+
+    #[test]
+    fn parameter_store_screen_points_to_secrets_manager() {
+        let mut app = App::new(Args {
+            profile: "None".into(),
+            region: "None".into(),
+            service: Service::ParameterStore,
+        });
+        let text = screen(&mut app);
+        assert!(text.contains(" PS (All) - [0] "));
+        assert!(text.contains("<Tab> Switch to Secrets Manager"));
+        assert!(text.contains("Service: Parameter Store"));
+    }
+
+    #[test]
+    fn secrets_screen_lists_secrets_and_hides_the_value() {
+        let mut app = secrets_app();
+        let text = screen(&mut app);
+        assert!(text.contains(" Secrets (All) - [2] "));
+        assert!(text.contains("prod/app/token"));
+        assert!(text.contains("Main database login"));
+        assert!(text.contains("team=platform"));
+        assert!(text.contains("Service: Secrets Manager"));
+        assert!(text.contains("The secret value is hidden."));
+    }
+
+    #[test]
+    fn retrieved_json_secret_is_shown_as_key_value_table() {
+        let mut app = secrets_app();
+        app.secrets.values.insert(
+            "prod/app/db".into(),
+            SecretValue {
+                text: r#"{"username":"admin","password":"hunter2"}"#.into(),
+                stages: vec!["AWSCURRENT".into()],
+                ..SecretValue::default()
+            },
+        );
+        let text = screen(&mut app);
+        assert!(text.contains("AWSCURRENT - [prod/app/db]"));
+        assert!(text.contains("Secret key │ Secret value"));
+        assert!(text.contains("password   │ hunter2"));
+
+        app.secrets.plaintext_view = true;
+        let text = screen(&mut app);
+        assert!(text.contains(r#"{"username":"admin","password":"hunter2"}"#));
+    }
+
+    #[test]
+    fn create_form_shows_fields_tabs_and_keys() {
+        let mut app = secrets_app();
+        app.secrets.form = Some(SecretForm::new_create());
+        let text = screen(&mut app);
+        assert!(text.contains("Store a new secret - Secret name"));
+        assert!(text.contains("Description (optional)"));
+        assert!(text.contains(" Key/value "));
+        assert!(text.contains(" Plaintext "));
+        assert!(text.contains("Ctrl-s save"));
+    }
+
+    #[test]
+    fn edit_form_is_filled_with_the_current_value() {
+        let mut app = secrets_app();
+        app.secrets.form = Some(SecretForm::new_edit(
+            "prod/app/db",
+            "Main database login",
+            r#"{"username":"admin","port":5432}"#,
+        ));
+        let text = screen(&mut app);
+        assert!(text.contains("Secret name (can't be changed)"));
+        assert!(text.contains("> prod/app/db"));
+        assert!(text.contains("username"));
+        assert!(text.contains("5432"));
+    }
+
+    #[test]
+    fn delete_popup_and_status_line() {
+        let mut app = secrets_app();
+        app.secrets.delete.open = true;
+        app.set_error("AccessDeniedException: not allowed");
+        let text = screen(&mut app);
+        assert!(text.contains("Schedule deletion in 30 days"));
+        assert!(text.contains("To confirm, type `prod/app/db` and press Enter."));
+        assert!(text.contains("✗ Error"));
+        assert!(text.contains("AccessDeniedException: not allowed"));
+
+        app.secrets.delete.force = true;
+        assert!(screen(&mut app).contains("This can't be undone."));
+    }
+
+    #[test]
+    fn loader_shows_what_is_in_progress() {
+        let mut app = secrets_app();
+        app.busy = Some("Saving secret".into());
+        assert!(screen(&mut app).contains("Saving secret…"));
+        app.busy = None;
+        assert!(!screen(&mut app).contains("Saving secret…"));
+    }
+
+    #[test]
+    fn panel_areas_are_remembered_for_the_mouse() {
+        let mut app = secrets_app();
+        screen(&mut app);
+        assert_eq!(app.areas.list, Rect::new(0, 9, 36, 31));
+        assert_eq!(app.areas.details, Rect::new(36, 9, 84, 31));
+    }
+
+    #[test]
+    fn help_on_a_small_screen_is_one_column_that_scrolls() {
+        let mut app = secrets_app();
+        app.show_help = true;
+        let text = screen_of(&mut app, 80, 24);
+        assert!(text.contains("[ General ]"));
+        assert!(!text.contains("[ Delete Secret ]"));
+        assert!(app.help_max_scroll > 0);
+
+        app.help_scroll = app.help_max_scroll;
+        let text = screen_of(&mut app, 80, 24);
+        assert!(!text.contains("[ General ]"));
+        assert!(text.contains("restore a secret scheduled for deletion"));
+    }
+
+    #[test]
+    fn help_popup_follows_the_service() {
+        let mut app = secrets_app();
+        app.show_help = true;
+        let text = screen(&mut app);
+        assert!(text.contains("+ Help - Secrets Manager"));
+        assert!(text.contains("j/k or wheel: scroll"));
+        // Wide screen: general keys and service keys side by side.
+        let row = text.lines().find(|l| l.contains("[ General ]")).unwrap();
+        assert!(row.contains("[ Secrets Manager ]"));
+
+        // Scrolling moves the page and stops at its end.
+        app.help_scroll = 500;
+        let text = screen(&mut app);
+        assert_eq!(app.help_scroll, app.help_max_scroll);
+        assert!(text.contains("restore a secret scheduled for deletion"));
     }
 }

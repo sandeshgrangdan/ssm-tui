@@ -2,22 +2,56 @@ use aws_sdk_ssm::types::{ParameterTier, ParameterType};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::app::input::user_input::{InputMode, UserInput};
+use crate::app::Service;
 use crate::app::{App, SelectedTab};
 use crate::tui::Tui;
+
+pub mod mouse;
+mod secrets;
 
 async fn open_editor(app: &mut App, tui: &mut Tui) {
     let _ = tui.init_vim();
 
-    if let Err(e) = app.launch_vim().await {
-        eprintln!("Error launching Vim: {}", e);
-    }
+    let result = app.launch_vim().await;
 
     let _ = tui.exit_vim();
+
+    if let Err(err) = result {
+        app.set_error(err);
+    }
+}
+
+fn help_keys(app: &mut App, key_event: KeyEvent) {
+    match key_event.code {
+        KeyCode::Char('c') | KeyCode::Char('C') if key_event.modifiers == KeyModifiers::CONTROL => {
+            app.quit()
+        }
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => app.close_help(),
+        KeyCode::Down | KeyCode::Char('j') => app.scroll_help(1),
+        KeyCode::Up | KeyCode::Char('k') => app.scroll_help(-1),
+        KeyCode::PageDown | KeyCode::Char(' ') => app.scroll_help(10),
+        KeyCode::PageUp => app.scroll_help(-10),
+        _ => {}
+    }
 }
 
 pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
+    // The help page takes every key while it is open, so that reading it
+    // can't trigger an action underneath.
+    if app.show_help {
+        if key_event.kind == KeyEventKind::Press {
+            help_keys(app, key_event);
+        }
+        return;
+    }
+
+    if app.service == Service::SecretsManager {
+        return secrets::update(app, key_event, tui).await;
+    }
+
     match app.input_mode {
         InputMode::Normal => match key_event.code {
+            KeyCode::Tab => app.switch_service(),
             KeyCode::Char('d') | KeyCode::Char('D')
                 if key_event.modifiers == KeyModifiers::CONTROL =>
             {
@@ -29,9 +63,8 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             {
                 app.quit();
             }
-            KeyCode::Esc | KeyCode::Char('q') if app.show_help => app.show_help = !app.show_help,
             KeyCode::Char('r') | KeyCode::Char('R') => {
-                app.fetch_ps_data().await;
+                app.start_load(Service::ParameterStore, true);
             }
             KeyCode::Char('a') | KeyCode::Char('A') => {
                 app.add_ps.0 = !app.add_ps.0;
@@ -43,12 +76,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                 app.input_mode = InputMode::Editing
             }
             KeyCode::Down | KeyCode::Char('j') => match app.selected_tab {
-                SelectedTab::Details => {
-                    app.vertical_scroll = app.vertical_scroll.saturating_add(1);
-                    app.vertical_scroll_state =
-                        app.vertical_scroll_state.position(app.vertical_scroll);
-                    app.increment_scrol();
-                }
+                SelectedTab::Details => app.scroll_details(1),
                 SelectedTab::List => {
                     app.clear_scrol();
                     app.vertical_scroll = 0;
@@ -57,12 +85,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                 }
             },
             KeyCode::Up | KeyCode::Char('k') => match app.selected_tab {
-                SelectedTab::Details => {
-                    app.vertical_scroll = app.vertical_scroll.saturating_sub(1);
-                    app.vertical_scroll_state =
-                        app.vertical_scroll_state.position(app.vertical_scroll);
-                    app.decrement_scrol();
-                }
+                SelectedTab::Details => app.scroll_details(-1),
                 SelectedTab::List => {
                     app.clear_scrol();
                     app.vertical_scroll = 0;
@@ -143,6 +166,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                     };
                 }
                 KeyCode::Enter => {
+                    tui.draw_busy(app, "Adding parameter");
                     app.add().await;
                     // open_editor(app, tui).await;
                 }
@@ -191,20 +215,16 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
         InputMode::Editing if key_event.kind == KeyEventKind::Press && app.delete_ps.0 => {
             match key_event.code {
                 KeyCode::Enter => {
-                    let selected_ps_index =
-                        &app.parameter_stores.state.selected().unwrap_or_default();
-                    let ps_name = &app.parameter_stores.display_items[*selected_ps_index].clone();
+                    let confirmed = app
+                        .selected_ps_name()
+                        .is_some_and(|name| *name == app.delete_ps.1.input);
 
-                    if *ps_name == app.delete_ps.1.input {
+                    if confirmed {
+                        tui.draw_busy(app, "Deleting parameter");
                         app.delete_ps().await;
                         app.delete_ps.0 = false;
                         app.delete_ps.1 = UserInput::default();
                         app.input_mode = InputMode::Normal;
-                        if *selected_ps_index > 0 {
-                            app.parameter_stores
-                                .state
-                                .select(Some(selected_ps_index - 1));
-                        }
                     }
                 }
                 KeyCode::Char(to_insert) => {
