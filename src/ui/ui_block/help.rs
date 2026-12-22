@@ -25,6 +25,8 @@ const GENERAL: Section = (
         ("j k ↓ ↑", "move in the list, or scroll the content"),
         ("h l ← →", "select the left or right panel"),
         ("r", "reload the list in the background"),
+        ("y", "copy the whole value to the clipboard"),
+        ("m", "turn the mouse on or off"),
         ("?", "show or hide this help"),
         ("Ctrl-c", "quit"),
     ],
@@ -35,7 +37,8 @@ const MOUSE: Section = (
     &[
         ("Wheel", "scroll what is under the pointer"),
         ("Click", "select a list item or a panel"),
-        ("Shift-drag", "select text to copy"),
+        ("Shift-drag", "select text while the mouse is on"),
+        ("Drag", "select text after m turned the mouse off"),
     ],
 );
 
@@ -319,6 +322,14 @@ mod tests {
             let (left, right) = help_columns(service);
             assert!(widest(&left) + 4 + widest(&right) + 6 <= 120);
         }
+    }
+
+    #[test]
+    fn help_explains_how_to_copy_text() {
+        let help = text(&help_lines(Service::ParameterStore));
+        assert!(help.contains("y: copy the whole value to the clipboard"));
+        assert!(help.contains("m: turn the mouse on or off"));
+        assert!(help.contains("Drag: select text after m turned the mouse off"));
     }
 
     #[test]

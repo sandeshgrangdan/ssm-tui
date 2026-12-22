@@ -103,6 +103,7 @@ mod tests {
             profile: "None".into(),
             region: "None".into(),
             service: Service::SecretsManager,
+            no_mouse: false,
         });
         app.secrets.set_entries(vec![
             SecretEntry {
@@ -149,6 +150,7 @@ mod tests {
             profile: "None".into(),
             region: "None".into(),
             service: Service::ParameterStore,
+            no_mouse: false,
         });
         let text = screen(&mut app);
         assert!(text.contains(" PS (All) - [0] "));
@@ -229,6 +231,14 @@ mod tests {
 
         app.secrets.delete.force = true;
         assert!(screen(&mut app).contains("This can't be undone."));
+    }
+
+    #[test]
+    fn key_hints_show_copy_and_the_mouse_state() {
+        let mut app = secrets_app();
+        assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: on"));
+        app.mouse_enabled = false;
+        assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: off"));
     }
 
     #[test]

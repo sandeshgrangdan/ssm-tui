@@ -16,7 +16,7 @@ use app::App;
 use clap::Parser;
 use color_eyre::Result;
 // use event::{Event, EventHandler};
-use crossterm::event::{self as my_event, DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{self as my_event, DisableMouseCapture};
 use std::time::Duration;
 use tui::Tui;
 use update::update;
@@ -34,9 +34,8 @@ async fn main() -> Result<()> {
     // Initialize the terminal user interface.
     let terminal = ratatui::init();
 
-    // Mouse wheel and clicks. On a crash, give the mouse back to the terminal
-    // before the usual cleanup runs.
-    let _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+    // On a crash, give the mouse back to the terminal before the usual
+    // cleanup runs.
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
@@ -48,6 +47,9 @@ async fn main() -> Result<()> {
 
     // let events = EventHandler::new(10);
     let mut tui = Tui::new(terminal);
+
+    // Mouse wheel and clicks, unless started with --no-mouse.
+    tui.set_mouse(app.mouse_enabled);
 
     // Start the main loop.
     while !&app.should_quit {

@@ -35,6 +35,17 @@ fn help_keys(app: &mut App, key_event: KeyEvent) {
     }
 }
 
+/// `m`: turns the mouse on or off and says what that means.
+pub(crate) fn toggle_mouse(app: &mut App, tui: &mut Tui) {
+    app.mouse_enabled = !app.mouse_enabled;
+    tui.set_mouse(app.mouse_enabled);
+    if app.mouse_enabled {
+        app.set_info("Mouse on: the wheel scrolls and a click selects. Press m to select text.");
+    } else {
+        app.set_info("Mouse off: drag to select and copy text. Press m to turn it back on.");
+    }
+}
+
 pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
     // The help page takes every key while it is open, so that reading it
     // can't trigger an action underneath.
@@ -105,6 +116,8 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             KeyCode::Char('?') => {
                 app.show_help = !app.show_help;
             }
+            KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
+            KeyCode::Char('m') | KeyCode::Char('M') => toggle_mouse(app, tui),
             KeyCode::Char('e') | KeyCode::Enter => open_editor(app, tui).await,
             _ => {}
         },
