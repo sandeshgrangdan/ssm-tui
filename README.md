@@ -103,6 +103,7 @@ Options:
 | `r` | Reload the list in the background |
 | `H` (`Shift` + `h`) | Open the version history of the selected parameter or secret, with the changes between versions |
 | `y` | Copy the whole value of the selected parameter or secret to the clipboard |
+| `z` | Copy view: show the content alone on the whole screen, to select several lines with the mouse |
 | `m` | Turn the mouse on or off |
 | `?` | Show or hide the help page (`j` `k` or the wheel scroll it) |
 | `Ctrl-c` | Quit |
@@ -114,7 +115,8 @@ Options:
 | Wheel over the list | Move up and down the list |
 | Wheel over the value | Scroll the value. You don't need to select the panel first |
 | Click | Select a list item or a panel |
-| `Shift` + drag | Select text while the mouse is on |
+| `Shift` + drag | Select text while the mouse is on (most Linux and Windows terminals) |
+| `Option` + drag | The same in iTerm2 on macOS. In the macOS Terminal app it is `Fn` + drag |
 | `m` | Turn the mouse off. A plain drag then selects text, as in any terminal. Press `m` again to turn it back on |
 
 ### Version history and changes
@@ -163,7 +165,10 @@ Under the chart, the details panel answers "who changed this, and when?" for the
 | `g` | Show or hide the chart |
 | `i` | Show or hide the details of the selected version |
 | Click | On a bar of the chart or on a version in the list: select that version |
-| `y` | Copy the value of that version |
+| `y` | Copy the whole value of that version |
+| `c` | Copy the details (who, when) and the changes shown, as text to paste into a ticket or a chat |
+| `z` | Copy view: the changes shown, alone on the whole screen, to select several lines with the mouse |
+| `m` | Turn the mouse off, so that dragging selects any text on screen. Press `m` again to turn it back on |
 | `PageDown` / `PageUp`, mouse wheel | Scroll the changes |
 | `Esc` or `q` | Close |
 
@@ -177,11 +182,12 @@ Good to know:
 
 ### Copying text
 
-A terminal gives the mouse either to the program or to text selection, not both. So there are three ways to copy:
+A terminal gives the mouse either to the program or to text selection, not both. So there are several ways to copy:
 
 - **`y` copies the whole value** of the selected parameter or secret, including the lines that don't fit on screen. This is the quickest way and works whether the mouse is on or off. A secret must be shown with `v` first.
+- **`z` opens the copy view.** Selecting several lines on the normal screen also picks up the list on the left, because a terminal selects whole rows. The copy view shows only the content, from the first column and without borders, so a drag selects just that text. The mouse is given to the terminal while it is open; `j`/`k` or the wheel scroll, and `Esc` or `z` goes back. It works on the main screen (the value) and in the history view (the changes shown). A line longer than the screen is wrapped, and is then copied as several lines; use `y` for an exact copy.
 - **`m` turns the mouse off.** Dragging then selects text exactly as it does in a normal terminal, and your terminal's own copy shortcut works. The top-right box shows `Mouse: on` or `Mouse: off`. In most terminals the wheel still scrolls the selected panel while the mouse is off.
-- **`Shift` + drag** selects text without turning the mouse off.
+- **`Shift` + drag** selects text without turning the mouse off. On macOS the key is different: `Option` + drag in iTerm2, `Fn` + drag in the Terminal app. In iTerm2, `Option` + `Cmd` + drag selects a rectangle, which is handy to copy from one panel only.
 
 Start with `ssm-tui --no-mouse` if you prefer the mouse off from the beginning.
 
@@ -253,7 +259,9 @@ If something is missing, the TUI shows the AWS error as a message and keeps runn
 
 - **"Could not list parameters" or "Could not list secrets":** check the profile and region (`-p`, `-r`) and the permissions above.
 - **The wrong editor opens:** set `$EDITOR`, for example `export EDITOR=nvim` in your shell profile.
-- **Can't select text with the mouse:** press `m` to turn the mouse off, or hold `Shift` while dragging. To copy a whole value, press `y`.
+- **Selecting several lines also copies the list on the left:** press `z` for the copy view, which shows the content alone. In iTerm2, `Option` + `Cmd` + drag selects a rectangle instead.
+- **Can't select text with the mouse:** press `m` to turn the mouse off, or hold `Shift` while dragging (`Option` in iTerm2, `Fn` in the macOS Terminal app). To copy a whole value, press `y`.
+- **`y` copies nothing in iTerm2 over SSH:** allow it in iTerm2 under Settings > General > Selection > "Applications in terminal may access clipboard".
 - **`y` says "sent to the terminal clipboard" but paste is empty:** your terminal does not accept clipboard requests. Install `wl-clipboard` (Wayland) or `xclip` (X11).
 - **A new parameter or secret is missing after a reload:** AWS can take a few seconds to list it. Press `r` again.
 

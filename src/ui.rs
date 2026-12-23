@@ -88,6 +88,11 @@ pub fn render(app: &mut App, f: &mut Frame) {
         ui_block::help::render(app, f);
     }
 
+    // The copy view takes the whole screen.
+    if app.copy_view {
+        ui_block::copy_view::render(app, f);
+    }
+
     // On top of everything else.
     ui_block::status::render_loader(app, f);
     ui_block::status::render_toast(app, f);
@@ -240,9 +245,9 @@ mod tests {
     #[test]
     fn key_hints_show_copy_and_the_mouse_state() {
         let mut app = secrets_app();
-        assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: on"));
+        assert!(screen(&mut app).contains("<y> Copy  <z> Copy view  <m> Mouse: on"));
         app.mouse_enabled = false;
-        assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: off"));
+        assert!(screen(&mut app).contains("<y> Copy  <z> Copy view  <m> Mouse: off"));
     }
 
     #[test]
@@ -292,6 +297,62 @@ mod tests {
         assert!(screen(&mut app).contains("<H> History"));
         app.service = Service::ParameterStore;
         assert!(screen(&mut app).contains("<H> History and diff"));
+    }
+
+    #[test]
+    fn copy_view_shows_only_the_content_from_the_first_column() {
+        use crate::app::history::{History, HistoryEntry};
+
+        let mut app = secrets_app();
+        app.history = Some(History::new(
+            Service::ParameterStore,
+            "/qa/my-app",
+            vec![
+                HistoryEntry {
+                    label: "v2".into(),
+                    date: String::new(),
+                    user: None,
+                    tags: vec![],
+                    is_current: true,
+                    details: vec![],
+                    value: Ok("HOST=a\nPORT=2".into()),
+                },
+                HistoryEntry {
+                    label: "v1".into(),
+                    date: String::new(),
+                    user: None,
+                    tags: vec![],
+                    is_current: false,
+                    details: vec![],
+                    value: Ok("HOST=a\nPORT=1".into()),
+                },
+            ],
+        ));
+        app.open_copy_view();
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+
+        assert!(
+            rows[0].contains("Copy view · /qa/my-app · Changes in this version: v1 → v2 · 3 lines")
+        );
+        // The lines start at the left edge, with nothing beside them.
+        assert_eq!(rows[1].trim_end(), "  HOST=a");
+        assert_eq!(rows[2].trim_end(), "- PORT=1");
+        assert_eq!(rows[3].trim_end(), "+ PORT=2");
+        assert_eq!(rows[4].trim_end(), "");
+        // No list, no borders, no key hints box.
+        assert!(!text.contains("Versions ["));
+        assert!(!text.contains("│"));
+        assert!(text.contains("Esc or z: back"));
+    }
+
+    #[test]
+    fn copy_view_of_a_hidden_secret_says_how_to_show_it() {
+        let mut app = secrets_app();
+        app.open_copy_view();
+        let text = screen(&mut app);
+        assert!(text.contains("Copy view · prod/app/db"));
+        assert!(text.contains("Press v to show it"));
     }
 
     #[test]

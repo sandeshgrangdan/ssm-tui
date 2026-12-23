@@ -29,6 +29,7 @@ pub fn keys(app: &mut App, key_event: KeyEvent) {
         KeyCode::Char('g') | KeyCode::Char('G') => history.show_chart = !history.show_chart,
         KeyCode::Char('i') | KeyCode::Char('I') => history.show_details = !history.show_details,
         KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_history_value(),
+        KeyCode::Char('c') => app.copy_history_report(),
         _ => {}
     }
 }

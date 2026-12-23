@@ -27,6 +27,7 @@ const GENERAL: Section = (
         ("r", "reload the list in the background"),
         ("H", "version history and changes (Shift-h)"),
         ("y", "copy the whole value to the clipboard"),
+        ("z", "copy view: the content alone, to select it"),
         ("m", "turn the mouse on or off"),
         ("?", "show or hide this help"),
         ("Ctrl-c", "quit"),
@@ -39,6 +40,7 @@ const MOUSE: Section = (
         ("Wheel", "scroll what is under the pointer"),
         ("Click", "select a list item or a panel"),
         ("Shift-drag", "select text while the mouse is on"),
+        ("Option-drag", "the same in iTerm2 (Fn-drag in Terminal)"),
         ("Drag", "select text after m turned the mouse off"),
     ],
 );
@@ -53,6 +55,9 @@ const HISTORY: Section = (
         ("i", "show or hide who changed it and when"),
         ("Click", "on a bar or a version selects it"),
         ("y", "copy the value of that version"),
+        ("c", "copy the details and the changes shown"),
+        ("z", "copy view of the changes shown"),
+        ("m", "mouse off, to select text by dragging"),
         ("Esc q", "close"),
     ],
 );

@@ -1,4 +1,5 @@
 pub mod add_ps;
+pub mod copy_view;
 pub mod delete_ps;
 pub mod details;
 pub mod help;

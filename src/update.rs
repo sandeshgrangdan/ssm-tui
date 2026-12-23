@@ -36,6 +36,41 @@ fn help_keys(app: &mut App, key_event: KeyEvent) {
     }
 }
 
+/// `z`: opens the copy view. The terminal gets the mouse while it is open,
+/// so that dragging selects text.
+pub(crate) fn open_copy_view(app: &mut App, tui: &mut Tui) {
+    app.open_copy_view();
+    tui.set_mouse(false);
+}
+
+fn copy_view_keys(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
+    match key_event.code {
+        KeyCode::Char('c') | KeyCode::Char('C') if key_event.modifiers == KeyModifiers::CONTROL => {
+            app.quit()
+        }
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') | KeyCode::Char('Z') => {
+            app.copy_view = false;
+            // Back to how the mouse was.
+            tui.set_mouse(app.mouse_enabled);
+        }
+        // With the mouse off, most terminals send the wheel as these keys.
+        KeyCode::Down | KeyCode::Char('j') => app.scroll_copy_view(1),
+        KeyCode::Up | KeyCode::Char('k') => app.scroll_copy_view(-1),
+        KeyCode::PageDown | KeyCode::Char(' ') => app.scroll_copy_view(10),
+        KeyCode::PageUp => app.scroll_copy_view(-10),
+        KeyCode::Home | KeyCode::Char('g') => app.copy_scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => app.scroll_copy_view(isize::MAX),
+        KeyCode::Char('y') | KeyCode::Char('Y') => {
+            if app.history.is_some() {
+                app.copy_history_value()
+            } else {
+                app.copy_selected_value()
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `m`: turns the mouse on or off and says what that means.
 pub(crate) fn toggle_mouse(app: &mut App, tui: &mut Tui) {
     app.mouse_enabled = !app.mouse_enabled;
@@ -57,10 +92,25 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
         return;
     }
 
-    // So does the history view.
+    // So does the copy view.
+    if app.copy_view {
+        if key_event.kind == KeyEventKind::Press {
+            copy_view_keys(app, key_event, tui);
+        }
+        return;
+    }
+
+    // And the history view.
     if app.history.is_some() {
         if key_event.kind == KeyEventKind::Press {
-            history::keys(app, key_event);
+            // The mouse can be turned off here too, to select text by dragging.
+            if matches!(key_event.code, KeyCode::Char('m') | KeyCode::Char('M')) {
+                toggle_mouse(app, tui);
+            } else if matches!(key_event.code, KeyCode::Char('z') | KeyCode::Char('Z')) {
+                open_copy_view(app, tui);
+            } else {
+                history::keys(app, key_event);
+            }
         }
         return;
     }
@@ -127,6 +177,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             }
             KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
             KeyCode::Char('m') | KeyCode::Char('M') => toggle_mouse(app, tui),
+            KeyCode::Char('z') | KeyCode::Char('Z') => open_copy_view(app, tui),
             KeyCode::Char('H') => {
                 tui.draw_busy(app, "Reading history");
                 app.open_history().await;

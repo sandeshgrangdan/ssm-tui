@@ -22,7 +22,7 @@ pub fn render_user_info(app: &mut App, f: &mut Frame, layout: Rect) {
     };
 
     text.push(Line::from(format!(
-        "<y> Copy value  <m> Mouse: {}",
+        "<y> Copy  <z> Copy view  <m> Mouse: {}",
         if app.mouse_enabled { "on" } else { "off" }
     )));
     text.push(Line::from(vec![

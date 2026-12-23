@@ -154,6 +154,12 @@ pub struct App {
     /// Does the TUI listen to the mouse (wheel and click)? When off, the
     /// terminal handles the mouse itself and dragging selects text.
     pub mouse_enabled: bool,
+    /// The copy view: the content alone on the whole screen, to select
+    /// several lines with the mouse without the panels beside it.
+    pub copy_view: bool,
+    pub copy_scroll: usize,
+    /// Number of lines in the copy view, to stop scrolling at the end.
+    pub copy_lines: usize,
     /// How far the help page is scrolled, and how far it can go.
     pub help_scroll: u16,
     pub help_max_scroll: u16,
@@ -210,6 +216,9 @@ impl App {
             args,
             help_scroll: 0,
             help_max_scroll: 0,
+            copy_view: false,
+            copy_scroll: 0,
+            copy_lines: 0,
             show_help: false, // ssm_client: aws::parameter_store::get_aws_client(args.profile, args.region).await
         }
     }
@@ -415,16 +424,46 @@ impl App {
         let label = entry.label.clone();
         match entry.value.clone() {
             Err(reason) => self.set_error(format!("{label} can't be read. {reason}")),
-            Ok(text) => match clipboard::copy(&text) {
-                Ok(clipboard::Method::Program(_)) => {
-                    self.set_info(format!("Copied {label} to the clipboard."))
-                }
-                Ok(clipboard::Method::Terminal) => self.set_info(format!(
-                    "Sent {label} to the terminal clipboard. If paste is empty, install wl-clipboard or xclip."
-                )),
-                Err(err) => self.set_error(format!("Could not copy. {err}")),
-            },
+            Ok(text) => self.copy_named(&text, &format!("the value of {label}")),
         }
+    }
+
+    /// Copies the details of the version selected in the history view and
+    /// the changes shown next to it, as text.
+    pub fn copy_history_report(&mut self) {
+        let Some(history) = self.history.as_ref() else {
+            return;
+        };
+        let Some(label) = history.selected().map(|entry| entry.label.clone()) else {
+            return;
+        };
+        let report = history.report();
+        self.copy_named(&report, &format!("the details and changes of {label}"));
+    }
+
+    /// Copies `text` and says in a message that `what` was copied.
+    fn copy_named(&mut self, text: &str, what: &str) {
+        match clipboard::copy(text) {
+            Ok(clipboard::Method::Program(_)) => {
+                self.set_info(format!("Copied {what} to the clipboard."))
+            }
+            Ok(clipboard::Method::Terminal) => self.set_info(format!(
+                "Sent {what} to the terminal clipboard. If paste is empty, install wl-clipboard or xclip."
+            )),
+            Err(err) => self.set_error(format!("Could not copy. {err}")),
+        }
+    }
+
+    pub fn open_copy_view(&mut self) {
+        self.copy_view = true;
+        self.copy_scroll = 0;
+    }
+
+    pub fn scroll_copy_view(&mut self, delta: isize) {
+        self.copy_scroll = self
+            .copy_scroll
+            .saturating_add_signed(delta)
+            .min(self.copy_lines.saturating_sub(1));
     }
 
     /// Scrolls the help page by `delta` lines, stopping at both ends.
@@ -443,6 +482,7 @@ impl App {
     /// Is a form, popup or the help open on top of the panels?
     pub fn popup_open(&self) -> bool {
         self.show_help
+            || self.copy_view
             || self.history.is_some()
             || self.add_ps.0
             || self.add_ps_desc.0
@@ -814,6 +854,20 @@ mod tests {
             },
         );
         assert!(app.selected_value_text().unwrap_err().contains("Binary"));
+    }
+
+    #[test]
+    fn copy_view_scrolls_within_its_lines() {
+        let mut app = App::new(Args::default());
+        app.open_copy_view();
+        assert!(app.popup_open());
+        app.copy_lines = 5;
+        app.scroll_copy_view(-1);
+        assert_eq!(app.copy_scroll, 0);
+        app.scroll_copy_view(100);
+        assert_eq!(app.copy_scroll, 4);
+        app.open_copy_view();
+        assert_eq!(app.copy_scroll, 0);
     }
 
     #[test]

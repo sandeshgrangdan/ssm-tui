@@ -10,6 +10,11 @@ use crate::app::{App, SelectedTab, Service};
 const WHEEL_LINES: isize = 3;
 
 pub fn update(app: &mut App, event: MouseEvent) {
+    // The copy view leaves the mouse to the terminal.
+    if app.copy_view {
+        return;
+    }
+
     // The wheel scrolls the help page while it is open.
     if app.show_help {
         match event.kind {

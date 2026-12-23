@@ -518,7 +518,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
         .title_style(Style::default().bold().fg(Color::Gray))
         .title_bottom(
             Line::from(
-                " j/k: version   h/l: panel   d: view   g: chart   i: details   y: copy   Esc: close ",
+                " j/k h/l: move  d: view  g: chart  i: details  y/c: copy  z: copy view  m: mouse  Esc: close ",
             )
             .right_aligned()
             .fg(Color::LightCyan),

@@ -320,6 +320,30 @@ impl History {
         history
     }
 
+    /// The details of the selected version and what the changes panel shows,
+    /// as plain text to paste into a ticket or a chat.
+    pub fn report(&self) -> String {
+        let mut lines = vec![format!("{} - {}", self.service.label(), self.name)];
+        if let Some(entry) = self.selected() {
+            for (name, text) in &entry.details {
+                lines.push(format!("{name}: {text}"));
+            }
+        }
+        lines.push(String::new());
+        lines.push(format!("{}: {}", self.view.label(), self.title));
+        if let Some(note) = &self.note {
+            lines.push(note.clone());
+        }
+        for line in &self.content {
+            lines.push(match line {
+                DiffLine::Same(text) => format!("  {text}"),
+                DiffLine::Added(text) => format!("+ {text}"),
+                DiffLine::Removed(text) => format!("- {text}"),
+            });
+        }
+        lines.join("\n")
+    }
+
     /// The version drawn at this screen column of the chart, as an index
     /// into `entries`.
     pub fn version_at_chart_column(&self, column: u16) -> Option<usize> {
@@ -762,6 +786,23 @@ mod tests {
         history.chart.first = 1;
         history.chart.count = 2;
         assert_eq!(history.version_at_chart_column(45), Some(1));
+    }
+
+    #[test]
+    fn the_report_has_the_details_and_the_changes_as_text() {
+        let mut history = history();
+        history.entries[0].details = vec![
+            ("Changed by".into(), "alice (IAM user)".into()),
+            ("Version".into(), "3".into()),
+        ];
+        assert_eq!(
+            history.report(),
+            "Parameter Store - /app\n\
+             Changed by: alice (IAM user)\n\
+             Version: 3\n\
+             \n\
+             Changes in this version: v2 → v3\n  A=1\n- B=2\n+ B=3\n+ C=1"
+        );
     }
 
     #[test]
