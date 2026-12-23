@@ -12,13 +12,14 @@ use aws_sdk_ssm::{
 };
 use ratatui::text::Line;
 
-use crate::app::history::{format_secs, HistoryEntry};
+use crate::app::history::{describe_user, format_full, format_secs, with_was, HistoryEntry};
 use crate::app::App;
 use crate::app::{
     aws::{self, error_text},
     editor,
     input::user_input::InputMode,
 };
+use aws_sdk_ssm::types::ParameterHistory;
 
 // ANCHOR: application
 #[derive(Debug, Clone)]
@@ -263,6 +264,78 @@ pub async fn get_ps_metadata(parameter_name: &str, client: &Client) -> PsMetadat
     }
 }
 
+/// What is known about one version of a parameter: who changed it, when,
+/// and its settings. A setting that differs from the version before (`older`)
+/// says what it was.
+fn parameter_version_details(
+    version: &ParameterHistory,
+    older: Option<&ParameterHistory>,
+    now: i64,
+) -> Vec<(String, String)> {
+    let mut details: Vec<(String, String)> = vec![];
+    let mut add = |name: &str, text: String| details.push((name.to_string(), text));
+
+    match version.last_modified_user.as_deref() {
+        Some(arn) => {
+            add("Changed by", describe_user(arn));
+            add("Identity", arn.to_string());
+        }
+        None => add("Changed by", String::from("Not recorded")),
+    }
+    if let Some(date) = version.last_modified_date {
+        add("Changed on", format_full(date.secs(), now));
+    }
+
+    let labels = version.labels.clone().unwrap_or_default();
+    add(
+        "Version",
+        if labels.is_empty() {
+            version.version.to_string()
+        } else {
+            format!("{}   Labels: {}", version.version, labels.join(", "))
+        },
+    );
+
+    let kind = |v: &ParameterHistory| v.r#type.as_ref().map(|t| t.as_str().to_string());
+    let tier = |v: &ParameterHistory| v.tier.as_ref().map(|t| t.as_str().to_string());
+    add(
+        "Type",
+        format!(
+            "{}   Tier: {}   Data type: {}",
+            with_was(
+                &kind(version).unwrap_or_default(),
+                older.and_then(kind).as_deref()
+            ),
+            with_was(
+                &tier(version).unwrap_or_default(),
+                older.and_then(tier).as_deref()
+            ),
+            version.data_type.as_deref().unwrap_or("text"),
+        ),
+    );
+
+    let description = |v: &ParameterHistory| v.description.clone().unwrap_or_default();
+    let text = description(version);
+    let before = older.map(description);
+    if !text.is_empty() || before.as_deref().is_some_and(|before| !before.is_empty()) {
+        add(
+            "Description",
+            with_was(
+                if text.is_empty() { "empty" } else { &text },
+                before.as_deref(),
+            ),
+        );
+    }
+
+    if let Some(key) = version.key_id.as_deref() {
+        add(
+            "KMS key",
+            with_was(key, older.and_then(|older| older.key_id.as_deref())),
+        );
+    }
+    details
+}
+
 /// Every stored version of a parameter, newest first. Parameter Store keeps
 /// the last 100 versions.
 pub async fn get_parameter_history(
@@ -294,9 +367,18 @@ pub async fn get_parameter_history(
     versions.sort_by_key(|version| std::cmp::Reverse(version.version));
     let newest = versions.first().map(|version| version.version);
 
+    let now = chrono::Utc::now().timestamp();
+    let details: Vec<Vec<(String, String)>> = versions
+        .iter()
+        .enumerate()
+        .map(|(index, version)| parameter_version_details(version, versions.get(index + 1), now))
+        .collect();
+
     Ok(versions
         .into_iter()
-        .map(|version| HistoryEntry {
+        .zip(details)
+        .map(|(version, details)| HistoryEntry {
+            details,
             label: format!("v{}", version.version),
             date: version
                 .last_modified_date

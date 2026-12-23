@@ -126,6 +126,63 @@ pub fn format_secs(secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// How long ago something happened, in words.
+pub fn ago(seconds: i64) -> String {
+    let plural = |count: i64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{count} {unit}s ago")
+        }
+    };
+    match seconds {
+        i64::MIN..=59 => String::from("just now"),
+        60..=3_599 => plural(seconds / 60, "minute"),
+        3_600..=86_399 => plural(seconds / 3_600, "hour"),
+        86_400..=2_591_999 => plural(seconds / 86_400, "day"),
+        2_592_000..=31_535_999 => plural(seconds / 2_592_000, "month"),
+        _ => plural(seconds / 31_536_000, "year"),
+    }
+}
+
+/// A date with the day of the week, the seconds and how long ago it was.
+pub fn format_full(secs: i64, now: i64) -> String {
+    DateTime::<Utc>::from_timestamp(secs, 0)
+        .map(|date| {
+            format!(
+                "{} ({})",
+                date.format("%a, %d %b %Y %H:%M:%S UTC"),
+                ago(now - secs)
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// A property of a version. When the version before had another value, that
+/// is said too, because such a change is easy to miss.
+pub fn with_was(current: &str, older: Option<&str>) -> String {
+    match older {
+        Some(older) if older != current => {
+            let shown = if older.is_empty() { "empty" } else { older };
+            format!("{current} (was {shown})")
+        }
+        _ => current.to_string(),
+    }
+}
+
+/// Who an AWS user ARN stands for, in words. The last part of an assumed
+/// role is the session name, which is the person when they sign in with SSO.
+pub fn describe_user(arn: &str) -> String {
+    let resource = arn.splitn(6, ':').nth(5).unwrap_or(arn);
+    let parts: Vec<&str> = resource.split('/').collect();
+    match parts.as_slice() {
+        ["assumed-role", role, session] => format!("{session}, using the role {role}"),
+        ["user", .., name] => format!("{name} (IAM user)"),
+        ["root"] => String::from("the account root user"),
+        _ => resource.rsplit('/').next().unwrap_or(resource).to_string(),
+    }
+}
+
 /// One stored version of a parameter or a secret.
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -139,6 +196,9 @@ pub struct HistoryEntry {
     /// Parameter labels, or the secret's staging labels (`AWSCURRENT`...).
     pub tags: Vec<String>,
     pub is_current: bool,
+    /// Facts about the version for the details panel, as name and text:
+    /// who changed it, when, its type...
+    pub details: Vec<(String, String)>,
     /// The value, or why it could not be read.
     pub value: Result<String, String>,
 }
@@ -228,6 +288,8 @@ pub struct History {
     pub stats: Vec<Option<(usize, usize)>>,
     /// Is the chart of changes wanted? It is still left out on a small screen.
     pub show_chart: bool,
+    /// Is the panel with the details of the selected version wanted?
+    pub show_details: bool,
     pub chart: ChartPlace,
 }
 
@@ -238,6 +300,7 @@ impl History {
             name: name.to_string(),
             stats: version_stats(&entries),
             show_chart: true,
+            show_details: true,
             chart: ChartPlace::default(),
             entries,
             state: ListState::default(),
@@ -476,6 +539,55 @@ mod tests {
     }
 
     #[test]
+    fn time_ago_is_said_in_words() {
+        assert_eq!(ago(-5), "just now");
+        assert_eq!(ago(59), "just now");
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(7_200), "2 hours ago");
+        assert_eq!(ago(86_400), "1 day ago");
+        assert_eq!(ago(86_400 * 45), "1 month ago");
+        assert_eq!(ago(86_400 * 800), "2 years ago");
+    }
+
+    #[test]
+    fn the_full_date_has_the_weekday_seconds_and_age() {
+        assert_eq!(
+            format_full(1_700_000_000, 1_700_000_000 + 3 * 86_400),
+            "Tue, 14 Nov 2023 22:13:20 UTC (3 days ago)"
+        );
+    }
+
+    #[test]
+    fn a_changed_property_says_what_it_was() {
+        assert_eq!(
+            with_was("SecureString", Some("String")),
+            "SecureString (was String)"
+        );
+        assert_eq!(with_was("String", Some("String")), "String");
+        assert_eq!(with_was("String", None), "String");
+        assert_eq!(with_was("new text", Some("")), "new text (was empty)");
+    }
+
+    #[test]
+    fn user_arns_are_explained() {
+        assert_eq!(
+            describe_user(
+                "arn:aws:sts::123:assumed-role/AWSReservedSSO_Admin_ab12/alice@example.com"
+            ),
+            "alice@example.com, using the role AWSReservedSSO_Admin_ab12"
+        );
+        assert_eq!(
+            describe_user("arn:aws:iam::123:user/team/bob"),
+            "bob (IAM user)"
+        );
+        assert_eq!(
+            describe_user("arn:aws:iam::123:root"),
+            "the account root user"
+        );
+        assert_eq!(describe_user("something-else"), "something-else");
+    }
+
+    #[test]
     fn dates_are_formatted() {
         assert_eq!(format_secs(1_700_000_000), "14 Nov 2023 22:13");
     }
@@ -487,6 +599,7 @@ mod tests {
             user: None,
             tags: vec![],
             is_current,
+            details: vec![],
             value: Ok(value.to_string()),
         }
     }

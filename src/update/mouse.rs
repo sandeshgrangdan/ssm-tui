@@ -203,6 +203,7 @@ mod tests {
             user: None,
             tags: vec![],
             is_current: label == "v3",
+            details: vec![],
             value: Ok(value.to_string()),
         };
         let mut app = app();

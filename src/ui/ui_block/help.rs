@@ -50,6 +50,7 @@ const HISTORY: Section = (
         ("h l ← →", "version list or changes panel"),
         ("d", "changes, compared with current, full value"),
         ("g", "show or hide the chart of changes"),
+        ("i", "show or hide who changed it and when"),
         ("Click", "on a bar or a version selects it"),
         ("y", "copy the value of that version"),
         ("Esc q", "close"),

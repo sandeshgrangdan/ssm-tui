@@ -2,7 +2,7 @@ use aws_sdk_secretsmanager::{types::Tag, Client};
 
 use crate::app::{
     aws::error_text,
-    history::{format_secs, HistoryEntry},
+    history::{format_full, format_secs, HistoryEntry},
     input::user_input::InputMode,
     secrets::{
         form::{same_value, FormMode, SecretForm},
@@ -226,6 +226,7 @@ pub async fn get_secret_history(
         }));
     }
 
+    let now = chrono::Utc::now().timestamp();
     let mut entries = vec![];
     for (version, read) in versions.into_iter().zip(reads) {
         let value = match read.await {
@@ -235,7 +236,31 @@ pub async fn get_secret_history(
         let stages = version.version_stages.unwrap_or_default();
         let id = version.version_id.unwrap_or_default();
 
+        let mut details = vec![(String::from("Version id"), id.clone())];
+        if let Some(date) = version.created_date {
+            details.push((String::from("Created on"), format_full(date.secs(), now)));
+        }
+        details.push((
+            String::from("Labels"),
+            if stages.is_empty() {
+                String::from("None (an old version that AWS may remove)")
+            } else {
+                stages.join(", ")
+            },
+        ));
+        if let Some(date) = version.last_accessed_date {
+            details.push((
+                String::from("Last read"),
+                format!("{} (AWS records the day only)", format_secs(date.secs())),
+            ));
+        }
+        details.push((
+            String::from("Changed by"),
+            String::from("Not kept by Secrets Manager. Look for PutSecretValue in CloudTrail."),
+        ));
+
         entries.push(HistoryEntry {
+            details,
             label: id.chars().take(8).collect(),
             date: version
                 .created_date

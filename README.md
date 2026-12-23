@@ -136,12 +136,32 @@ Above the changes is a chart with one pair of bars per version, oldest on the le
 ╰───────────────────────────────────────────────────────╯
 ```
 
+Under the chart, the details panel answers "who changed this, and when?" for the selected version of a parameter:
+
+```
+╭ Details of v5 ──────────────────────────────────────────────────────────╮
+│ Changed by:  alice@example.com, using the role AWSReservedSSO_Admin_ab12 │
+│ Identity:    arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Admin │
+│              _ab12/alice@example.com                                     │
+│ Changed on:  Thu, 17 Dec 2026 14:20:30 UTC (6 days ago)                  │
+│ Version:     5   Labels: stable                                          │
+│ Type:        SecureString (was String)   Tier: Standard   Data type: text│
+│ Description: App settings                                                │
+│ KMS key:     alias/aws/ssm                                               │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+- **Changed by** says who it was in words: the person and the role they used, or the IAM user. **Identity** is the full ARN that AWS recorded.
+- A setting that differs from the version before says what it was, such as `SecureString (was String)`, so a change of type, tier, description or KMS key is not missed.
+- For a secret, the panel shows the full version id, when it was created and its labels. Secrets Manager does not keep who created a version; look for `PutSecretValue` in CloudTrail for that.
+
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Go to an older or newer version |
 | `h` / `l` or `Tab` | Move between the version list and the changes. In the changes panel `j` / `k` scroll |
 | `d` | Change what the right side shows: what this version changed, how it differs from the current version, or its full value |
 | `g` | Show or hide the chart |
+| `i` | Show or hide the details of the selected version |
 | Click | On a bar of the chart or on a version in the list: select that version |
 | `y` | Copy the value of that version |
 | `PageDown` / `PageUp`, mouse wheel | Scroll the changes |
@@ -149,6 +169,7 @@ Above the changes is a chart with one pair of bars per version, oldest on the le
 
 Good to know:
 
+- The chart and the details need some room. When both do not fit, the details stay and the chart is left out; press `i` to hide the details and get the chart back.
 - The chart needs some room. On a small terminal it is left out, and it is not shown for a single version. When there are more versions than fit, it shows the ones around the selected version.
 - Parameter Store keeps the last 100 versions of a parameter.
 - Secrets Manager keeps the current and previous versions, and older ones only for a while. ssm-tui reads up to the 20 newest. Opening the history reads these secret values from AWS.

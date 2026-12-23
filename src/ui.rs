@@ -255,6 +255,7 @@ mod tests {
             user: Some("alice".to_string()),
             tags: vec![],
             is_current,
+            details: vec![],
             value: Ok(value.to_string()),
         };
         let mut app = secrets_app();
@@ -271,13 +272,14 @@ mod tests {
         assert!(text.contains("Versions [2]"));
         assert!(text.contains("● v2  current  +1 -1"));
         assert!(text.contains("Changes per version"));
+        assert!(text.contains("i: details"));
         assert!(text.contains("[v2]"));
         assert!(text.contains("01 Dec 2026 10:00 · alice"));
         assert!(text.contains("Changes in this version: v1 → v2"));
         assert!(text.contains("+1 -1"));
         assert!(text.contains("- PORT=1"));
         assert!(text.contains("+ PORT=2"));
-        assert!(text.contains("d: change view"));
+        assert!(text.contains("d: view"));
 
         // The mouse knows where the two panels are.
         let history = app.history.as_ref().unwrap();

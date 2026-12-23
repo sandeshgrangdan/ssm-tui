@@ -27,6 +27,7 @@ pub fn keys(app: &mut App, key_event: KeyEvent) {
 
         KeyCode::Char('d') | KeyCode::Char('D') => history.cycle_view(),
         KeyCode::Char('g') | KeyCode::Char('G') => history.show_chart = !history.show_chart,
+        KeyCode::Char('i') | KeyCode::Char('I') => history.show_details = !history.show_details,
         KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_history_value(),
         _ => {}
     }
@@ -47,6 +48,7 @@ mod tests {
             user: None,
             tags: vec![],
             is_current,
+            details: vec![],
             value: Ok(value.to_string()),
         };
         let mut app = App::new(Args::default());
@@ -109,6 +111,14 @@ mod tests {
         assert!(!app.history.as_ref().unwrap().show_chart);
         press(&mut app, KeyCode::Char('g'));
         assert!(app.history.as_ref().unwrap().show_chart);
+    }
+
+    #[test]
+    fn i_shows_or_hides_the_details() {
+        let mut app = app();
+        assert!(app.history.as_ref().unwrap().show_details);
+        press(&mut app, KeyCode::Char('i'));
+        assert!(!app.history.as_ref().unwrap().show_details);
     }
 
     #[test]

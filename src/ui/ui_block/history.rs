@@ -407,17 +407,98 @@ fn render_content(history: &History, f: &mut Frame, area: Rect) {
     );
 }
 
-/// How tall the chart is on a panel of this height. Zero when the screen is
-/// too small to show it and still leave room for the changes.
-pub fn chart_height(history: &History, available: u16) -> u16 {
-    if !history.show_chart || history.entries.len() < 2 {
-        return 0;
+/// The details of the selected version as lines: the name of each fact in
+/// colour, then its text. A text too long for `width` columns, such as a
+/// long identity, goes on under itself so that nothing is cut off.
+pub fn details_lines(entry: &HistoryEntry, width: usize) -> Vec<Line<'static>> {
+    let name_width = entry
+        .details
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let room = width.saturating_sub(name_width).max(10);
+
+    let mut lines = vec![];
+    for (name, text) in &entry.details {
+        // Who did it is what one looks for first.
+        let style = if name == "Changed by" {
+            Style::default().fg(Color::LightMagenta).bold()
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        let characters: Vec<char> = text.chars().collect();
+        for (index, part) in characters.chunks(room).enumerate() {
+            let start = if index == 0 {
+                format!("{:<name_width$}", format!("{name}:"))
+            } else {
+                " ".repeat(name_width)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(start, Style::default().fg(Color::LightYellow)),
+                Span::styled(part.iter().collect::<String>(), style),
+            ]));
+        }
+        if characters.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("{name}:"),
+                Style::default().fg(Color::LightYellow),
+            )));
+        }
     }
-    match available {
-        0..=15 => 0,
-        16..=25 => 9,
-        _ => 12,
-    }
+    lines
+}
+
+fn render_details(history: &History, f: &mut Frame, area: Rect) {
+    let Some(entry) = history.selected() else {
+        return;
+    };
+    let block = Block::default()
+        .title(
+            Line::from(format!(" Details of {} ", entry.label))
+                .left_aligned()
+                .fg(Color::Yellow),
+        )
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Gray))
+        .padding(Padding::horizontal(1));
+    let width = block.inner(area).width as usize;
+    f.render_widget(
+        Paragraph::new(details_lines(entry, width)).block(block),
+        area,
+    );
+}
+
+/// How tall the chart and the details panel are on a panel of this height.
+/// Zero for one that is hidden, has nothing to show, or does not fit.
+///
+/// The changes always keep some rows. When both do not fit, the details stay
+/// and the chart goes; `i` hides the details to get the chart back.
+pub fn panel_heights(history: &History, available: u16, width: u16) -> (u16, u16) {
+    // Inside the border and its padding.
+    let inner = width.saturating_sub(4) as usize;
+    let rows = history
+        .selected()
+        .map(|entry| details_lines(entry, inner).len() as u16)
+        .unwrap_or(0);
+    let details = if history.show_details && rows > 0 && available >= rows + 2 + 6 {
+        rows + 2
+    } else {
+        0
+    };
+
+    let chart = if !history.show_chart || history.entries.len() < 2 {
+        0
+    } else {
+        match available - details {
+            0..=15 => 0,
+            16..=25 => 9,
+            _ => 12,
+        }
+    };
+    (chart, details)
 }
 
 pub fn render(app: &mut App, f: &mut Frame) {
@@ -437,7 +518,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
         .title_style(Style::default().bold().fg(Color::Gray))
         .title_bottom(
             Line::from(
-                " j/k: version   h/l: panel   d: change view   g: chart   y: copy   Esc: close ",
+                " j/k: version   h/l: panel   d: view   g: chart   i: details   y: copy   Esc: close ",
             )
             .right_aligned()
             .fg(Color::LightCyan),
@@ -450,8 +531,11 @@ pub fn render(app: &mut App, f: &mut Frame) {
 
     let [list_area, right_area] =
         Layout::horizontal([Constraint::Length(38), Constraint::Min(20)]).areas(inner);
-    let [chart_area, content_area] = Layout::vertical([
-        Constraint::Length(chart_height(history, right_area.height)),
+    let (chart_height, details_height) =
+        panel_heights(history, right_area.height, right_area.width);
+    let [chart_area, details_area, content_area] = Layout::vertical([
+        Constraint::Length(chart_height),
+        Constraint::Length(details_height),
         Constraint::Min(0),
     ])
     .areas(right_area);
@@ -464,6 +548,9 @@ pub fn render(app: &mut App, f: &mut Frame) {
     render_versions(history, f, list_area);
     if chart_area.height > 0 {
         render_chart(history, f, chart_area);
+    }
+    if details_area.height > 0 {
+        render_details(history, f, details_area);
     }
     render_content(history, f, content_area);
 }
@@ -487,6 +574,7 @@ mod tests {
             user: None,
             tags: vec![],
             is_current,
+            details: vec![],
             value: Ok(value.to_string()),
         }
     }
@@ -600,14 +688,79 @@ mod tests {
     #[test]
     fn the_chart_is_left_out_when_hidden_or_when_there_is_no_room() {
         let mut history = history();
-        assert_eq!(chart_height(&history, 28), 12);
-        assert_eq!(chart_height(&history, 19), 9);
-        assert_eq!(chart_height(&history, 12), 0);
+        assert_eq!(panel_heights(&history, 28, 90), (12, 0));
+        assert_eq!(panel_heights(&history, 19, 90), (9, 0));
+        assert_eq!(panel_heights(&history, 12, 90), (0, 0));
         history.show_chart = false;
-        assert_eq!(chart_height(&history, 28), 0);
+        assert_eq!(panel_heights(&history, 28, 90), (0, 0));
 
         let single = History::new(Service::ParameterStore, "/a", vec![entry("v1", "a", true)]);
-        assert_eq!(chart_height(&single, 28), 0);
+        assert_eq!(panel_heights(&single, 28, 90), (0, 0));
+    }
+
+    fn with_details(mut history: History) -> History {
+        for entry in &mut history.entries {
+            entry.details = vec![
+                ("Changed by".into(), "alice (IAM user)".into()),
+                ("Identity".into(), "arn:aws:iam::1:user/alice".into()),
+                ("Changed on".into(), "Fri, 04 Dec 2026 10:00:00 UTC".into()),
+                ("Version".into(), "4".into()),
+            ];
+        }
+        history
+    }
+
+    #[test]
+    fn details_are_listed_with_aligned_names() {
+        let history = with_details(history());
+        let lines: Vec<String> = details_lines(&history.entries[0], 80)
+            .iter()
+            .map(text)
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Changed by: alice (IAM user)",
+                "Identity:   arn:aws:iam::1:user/alice",
+                "Changed on: Fri, 04 Dec 2026 10:00:00 UTC",
+                "Version:    4",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_identity_continues_on_the_next_line() {
+        let history = with_details(history());
+        // 12 columns for the name, 13 for the text.
+        let lines: Vec<String> = details_lines(&history.entries[0], 25)
+            .iter()
+            .map(text)
+            .collect();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("Identity:"))
+            .unwrap();
+        assert_eq!(
+            &lines[at..at + 2],
+            ["Identity:   arn:aws:iam::", "            1:user/alice"]
+        );
+        // The panel grows with it.
+        assert!(panel_heights(&history, 40, 29).1 > panel_heights(&history, 40, 90).1);
+    }
+
+    #[test]
+    fn details_keep_their_place_before_the_chart_on_a_small_screen() {
+        let mut history = with_details(history());
+        // Four facts and the border.
+        assert_eq!(panel_heights(&history, 34, 90), (12, 6));
+        assert_eq!(panel_heights(&history, 24, 90), (9, 6));
+        // Not both: the details stay.
+        assert_eq!(panel_heights(&history, 18, 90), (0, 6));
+        // Too small for either.
+        assert_eq!(panel_heights(&history, 10, 90), (0, 0));
+
+        history.show_details = false;
+        assert_eq!(panel_heights(&history, 18, 90), (9, 0));
     }
 
     #[test]
