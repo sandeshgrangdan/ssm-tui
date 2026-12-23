@@ -121,19 +121,35 @@ Options:
 
 Press `H` (`Shift` + `h`) on a parameter or a secret to see its earlier versions and what changed.
 
-The left side lists the versions, newest first, with the date. Parameters also show who made the change and any labels. Secrets show their staging labels, such as `AWSPREVIOUS`. The right side shows the changes: lines starting with `+` (green) were added, lines starting with `-` (red) were removed.
+The left side lists the versions as a timeline, newest first, with the date and how many lines each version added and removed (`+2 -1`). Parameters also show who made the change and any labels. Secrets show their staging labels, such as `AWSPREVIOUS`. The right side shows the changes: lines starting with `+` (green) were added, lines starting with `-` (red) were removed.
+
+Above the changes is a chart with one pair of bars per version, oldest on the left: green bars going up are lines added, red bars going down are lines removed. It shows at a glance when a value changed a lot. The selected version is shown in brackets, such as `[v5]`.
+
+```
+╭ Changes per version ──────────── ██ added  ██ removed ╮
+│ +4 ┤         ██                                       │
+│    │         ██     ██                                │
+│  0 ┼────────────────────────────                      │
+│ -2 ┤                ██     ██                         │
+│       v1     v2     v3    [v4]                        │
+│     01 Dec 02 Dec 03 Dec 04 Dec                       │
+╰───────────────────────────────────────────────────────╯
+```
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` | Go to an older or newer version |
 | `h` / `l` or `Tab` | Move between the version list and the changes. In the changes panel `j` / `k` scroll |
 | `d` | Change what the right side shows: what this version changed, how it differs from the current version, or its full value |
+| `g` | Show or hide the chart |
+| Click | On a bar of the chart or on a version in the list: select that version |
 | `y` | Copy the value of that version |
 | `PageDown` / `PageUp`, mouse wheel | Scroll the changes |
 | `Esc` or `q` | Close |
 
 Good to know:
 
+- The chart needs some room. On a small terminal it is left out, and it is not shown for a single version. When there are more versions than fit, it shows the ones around the selected version.
 - Parameter Store keeps the last 100 versions of a parameter.
 - Secrets Manager keeps the current and previous versions, and older ones only for a while. ssm-tui reads up to the 20 newest. Opening the history reads these secret values from AWS.
 - A secret stored as one line of JSON is compared key by key, so one changed key shows as one changed line.

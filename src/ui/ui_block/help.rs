@@ -49,6 +49,8 @@ const HISTORY: Section = (
         ("j k ↓ ↑", "older or newer version"),
         ("h l ← →", "version list or changes panel"),
         ("d", "changes, compared with current, full value"),
+        ("g", "show or hide the chart of changes"),
+        ("Click", "on a bar or a version selects it"),
         ("y", "copy the value of that version"),
         ("Esc q", "close"),
     ],

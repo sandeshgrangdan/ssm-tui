@@ -26,6 +26,7 @@ pub fn keys(app: &mut App, key_event: KeyEvent) {
         KeyCode::Tab => history.focus_content = !history.focus_content,
 
         KeyCode::Char('d') | KeyCode::Char('D') => history.cycle_view(),
+        KeyCode::Char('g') | KeyCode::Char('G') => history.show_chart = !history.show_chart,
         KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_history_value(),
         _ => {}
     }
@@ -99,6 +100,15 @@ mod tests {
             (history.view, history.scroll),
             (HistoryView::DiffCurrent, 0)
         );
+    }
+
+    #[test]
+    fn g_shows_or_hides_the_chart() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('g'));
+        assert!(!app.history.as_ref().unwrap().show_chart);
+        press(&mut app, KeyCode::Char('g'));
+        assert!(app.history.as_ref().unwrap().show_chart);
     }
 
     #[test]

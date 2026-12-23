@@ -269,7 +269,9 @@ mod tests {
         let text = screen(&mut app);
         assert!(text.contains("+ History - Parameter Store - /qa/my-app"));
         assert!(text.contains("Versions [2]"));
-        assert!(text.contains("v2  ● current"));
+        assert!(text.contains("● v2  current  +1 -1"));
+        assert!(text.contains("Changes per version"));
+        assert!(text.contains("[v2]"));
         assert!(text.contains("01 Dec 2026 10:00 · alice"));
         assert!(text.contains("Changes in this version: v1 → v2"));
         assert!(text.contains("+1 -1"));

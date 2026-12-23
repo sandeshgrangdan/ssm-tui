@@ -39,6 +39,12 @@ pub fn update(app: &mut App, event: MouseEvent) {
                     history.select(history.state.offset() + row / 2);
                 }
             }
+            // A click on a bar of the chart goes to that version.
+            MouseEventKind::Down(MouseButton::Left) if history.chart.area.contains(pointer) => {
+                if let Some(index) = history.version_at_chart_column(event.column) {
+                    history.select(index);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) if history.content_area.contains(pointer) => {
                 history.focus_content = true;
             }
@@ -235,6 +241,27 @@ mod tests {
             mouse(MouseEventKind::Down(MouseButton::Left), 50, 10),
         );
         assert!(app.history.as_ref().unwrap().focus_content);
+
+        // A click on the first bar of the chart selects the oldest version,
+        // and the next bar the one after it.
+        let history = app.history.as_mut().unwrap();
+        history.chart = crate::app::history::ChartPlace {
+            area: Rect::new(32, 2, 60, 9),
+            gutter: 5,
+            slot: 7,
+            first: 0,
+            count: 3,
+        };
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 38, 5),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(2));
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 45, 5),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(1));
     }
 
     #[test]

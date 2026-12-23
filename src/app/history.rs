@@ -172,6 +172,38 @@ impl HistoryView {
     }
 }
 
+/// How many lines each version added and removed compared with the version
+/// before it. `None` for the oldest version and where a value can't be read.
+pub fn version_stats(entries: &[HistoryEntry]) -> Vec<Option<(usize, usize)>> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let older = entries.get(index + 1)?;
+            match (&older.value, &entry.value) {
+                (Ok(old), Ok(new)) => {
+                    Some(diff_stats(&diff_lines(&comparable(old), &comparable(new))))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Where the chart was drawn last, so that a click finds its version.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChartPlace {
+    pub area: Rect,
+    /// Width of the scale on the left.
+    pub gutter: u16,
+    /// Width of one version.
+    pub slot: u16,
+    /// The first version shown, counted from the oldest.
+    pub first: usize,
+    /// How many versions are shown.
+    pub count: usize,
+}
+
 /// The open history view.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -192,6 +224,11 @@ pub struct History {
     /// Where the two panels were drawn last, for the mouse.
     pub list_area: Rect,
     pub content_area: Rect,
+    /// Lines added and removed by each version, in the order of `entries`.
+    pub stats: Vec<Option<(usize, usize)>>,
+    /// Is the chart of changes wanted? It is still left out on a small screen.
+    pub show_chart: bool,
+    pub chart: ChartPlace,
 }
 
 impl History {
@@ -199,6 +236,9 @@ impl History {
         let mut history = Self {
             service,
             name: name.to_string(),
+            stats: version_stats(&entries),
+            show_chart: true,
+            chart: ChartPlace::default(),
             entries,
             state: ListState::default(),
             view: HistoryView::DiffPrevious,
@@ -215,6 +255,22 @@ impl History {
         }
         history.refresh();
         history
+    }
+
+    /// The version drawn at this screen column of the chart, as an index
+    /// into `entries`.
+    pub fn version_at_chart_column(&self, column: u16) -> Option<usize> {
+        let chart = self.chart;
+        let start = chart.area.x + chart.gutter;
+        if chart.slot == 0 || column < start {
+            return None;
+        }
+        let shown = ((column - start) / chart.slot) as usize;
+        if shown >= chart.count {
+            return None;
+        }
+        // The chart runs from the oldest version to the newest.
+        self.entries.len().checked_sub(chart.first + shown + 1)
     }
 
     pub fn selected(&self) -> Option<&HistoryEntry> {
@@ -556,6 +612,43 @@ mod tests {
         assert_eq!(history.scroll, 3);
         history.next();
         assert_eq!(history.scroll, 0);
+    }
+
+    #[test]
+    fn each_version_knows_how_much_it_changed() {
+        let history = history();
+        // v3 changed B and added C, v2 added B, v1 has nothing before it.
+        assert_eq!(history.stats, vec![Some((2, 1)), Some((1, 0)), None]);
+        assert!(history.show_chart);
+    }
+
+    #[test]
+    fn an_unreadable_version_has_no_change_count() {
+        let mut broken = entry("v2", "", false);
+        broken.value = Err(String::from("AccessDenied"));
+        let stats = version_stats(&[entry("v3", "A", true), broken, entry("v1", "A", false)]);
+        assert_eq!(stats, vec![None, None, None]);
+    }
+
+    #[test]
+    fn a_chart_column_leads_to_its_version() {
+        let mut history = history();
+        history.chart = ChartPlace {
+            area: Rect::new(40, 3, 60, 9),
+            gutter: 5,
+            slot: 7,
+            first: 0,
+            count: 3,
+        };
+        assert_eq!(history.version_at_chart_column(44), None); // the scale
+        assert_eq!(history.version_at_chart_column(45), Some(2)); // v1, oldest
+        assert_eq!(history.version_at_chart_column(52), Some(1));
+        assert_eq!(history.version_at_chart_column(65), Some(0)); // v3
+        assert_eq!(history.version_at_chart_column(66), None); // past the last
+
+        history.chart.first = 1;
+        history.chart.count = 2;
+        assert_eq!(history.version_at_chart_column(45), Some(1));
     }
 
     #[test]
