@@ -68,6 +68,36 @@ fn help_keys(app: &mut App, key_event: KeyEvent) {
     }
 }
 
+/// Keys of the duplicate box.
+async fn duplicate_keys(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
+    let ctrl = key_event.modifiers == KeyModifiers::CONTROL;
+    let Some(duplicate) = app.duplicate.as_mut() else {
+        return;
+    };
+    match key_event.code {
+        KeyCode::Char('c') | KeyCode::Char('C') if ctrl => app.quit(),
+        KeyCode::Esc => app.duplicate = None,
+        KeyCode::Enter => {
+            if app.duplicate_problem().is_none() {
+                tui.draw_busy(app, "Duplicating");
+            }
+            app.duplicate_selected().await;
+        }
+        // The name moves on to the next environment, when it has one.
+        KeyCode::Tab if !duplicate.cycle_environment() => app.set_error(
+            "No dev, qa, uat or prod part in this name to change. Edit the name by hand.",
+        ),
+        KeyCode::Tab => {}
+        KeyCode::Char(to_insert) if !ctrl => duplicate.input.enter_char(to_insert),
+        KeyCode::Backspace => duplicate.input.delete_char(),
+        KeyCode::Left => duplicate.input.move_cursor_left(),
+        KeyCode::Right => duplicate.input.move_cursor_right(),
+        KeyCode::Home => duplicate.input.move_cursor_home(),
+        KeyCode::End => duplicate.input.move_cursor_end(),
+        _ => {}
+    }
+}
+
 /// `z`: opens the copy view. The terminal gets the mouse while it is open,
 /// so that dragging selects text.
 pub(crate) fn open_copy_view(app: &mut App, tui: &mut Tui) {
@@ -128,6 +158,14 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
     if app.copy_view {
         if key_event.kind == KeyEventKind::Press {
             copy_view_keys(app, key_event, tui);
+        }
+        return;
+    }
+
+    // And the duplicate box.
+    if app.duplicate.is_some() {
+        if key_event.kind == KeyEventKind::Press {
+            duplicate_keys(app, key_event, tui).await;
         }
         return;
     }
@@ -210,6 +248,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
             KeyCode::Char('m') | KeyCode::Char('M') => toggle_mouse(app, tui),
             KeyCode::Char('z') | KeyCode::Char('Z') => open_copy_view(app, tui),
+            KeyCode::Char('D') => app.open_duplicate(),
             KeyCode::Char('H') => {
                 tui.draw_busy(app, "Reading history");
                 app.open_history().await;

@@ -19,6 +19,7 @@ use secrets::{SecretEntry, SecretsState};
 // Public mod
 pub mod aws;
 pub mod clipboard;
+pub mod duplicate;
 pub mod editor;
 pub mod history;
 pub mod input;
@@ -206,6 +207,8 @@ pub struct App {
     pub areas: PanelAreas,
     /// Number of lines in the details panel, to stop scrolling at the end.
     pub details_lines: usize,
+    /// The box that asks for the name of a copy, while it is open.
+    pub duplicate: Option<duplicate::Duplicate>,
     /// The version history view, while it is open.
     pub history: Option<history::History>,
 }
@@ -242,6 +245,7 @@ impl App {
             areas: PanelAreas::default(),
             details_lines: 0,
             history: None,
+            duplicate: None,
             mouse_enabled: !args.no_mouse,
             args,
             help_scroll: 0,
@@ -484,6 +488,55 @@ impl App {
         }
     }
 
+    /// Opens the duplicate box for the selected parameter or secret.
+    pub fn open_duplicate(&mut self) {
+        match self.selected_name() {
+            Some(name) => self.duplicate = Some(duplicate::Duplicate::new(&name)),
+            None => self.set_error("Select an item to duplicate first."),
+        }
+    }
+
+    /// Is there already a parameter or a secret with this name in the list
+    /// of the service on screen?
+    pub fn name_exists(&self, name: &str) -> bool {
+        match self.service {
+            Service::ParameterStore => self.parameter_stores.items.iter().any(|item| item == name),
+            Service::SecretsManager => self.secrets.entry(name).is_some(),
+        }
+    }
+
+    /// Why the name typed in the duplicate box can't be used, or `None`
+    /// when it is free. Checked while typing, to colour the name.
+    pub fn duplicate_problem(&self) -> Option<String> {
+        let duplicate = self.duplicate.as_ref()?;
+        if let Some(problem) = duplicate.problem() {
+            return Some(problem.to_string());
+        }
+        let name = duplicate.new_name();
+        self.name_exists(&name)
+            .then(|| format!("`{name}` already exists. Choose another name."))
+    }
+
+    /// Makes the copy that the duplicate box asks for. The box stays open
+    /// when the name can't be used or AWS refuses it.
+    pub async fn duplicate_selected(&mut self) {
+        let Some(duplicate) = self.duplicate.clone() else {
+            return;
+        };
+        if let Some(problem) = self.duplicate_problem() {
+            self.set_error(problem);
+            return;
+        }
+        let name = duplicate.new_name();
+        let done = match self.service {
+            Service::ParameterStore => self.duplicate_parameter(&duplicate.source, &name).await,
+            Service::SecretsManager => self.duplicate_secret(&duplicate.source, &name).await,
+        };
+        if done {
+            self.duplicate = None;
+        }
+    }
+
     pub fn open_copy_view(&mut self) {
         self.copy_view = true;
         self.copy_scroll = 0;
@@ -513,6 +566,7 @@ impl App {
     pub fn popup_open(&self) -> bool {
         self.show_help
             || self.copy_view
+            || self.duplicate.is_some()
             || self.history.is_some()
             || self.add_ps.0
             || self.add_ps_desc.0
@@ -921,6 +975,42 @@ mod tests {
         let fresh = status("Saved.", false);
         assert!(!fresh.expired());
         assert!(fresh.remaining() > Duration::from_secs(3));
+    }
+
+    #[test]
+    fn duplicate_opens_for_the_selected_item_only() {
+        let mut app = App::new(Args::default());
+        app.open_duplicate();
+        assert!(app.duplicate.is_none());
+        assert!(app.status.as_ref().unwrap().is_error);
+
+        app.parameter_stores.items = vec!["/dev/product/env".into()];
+        app.set_ps_list();
+        app.list_select(0);
+        app.open_duplicate();
+        let duplicate = app.duplicate.as_ref().unwrap();
+        assert_eq!(duplicate.source, "/dev/product/env");
+        assert_eq!(duplicate.new_name(), "/qa/product/env");
+        assert!(app.popup_open());
+        // The suggested name is free.
+        assert_eq!(app.duplicate_problem(), None);
+
+        // Once it exists, it is refused while typing, before AWS is asked.
+        app.parameter_stores.items.push("/qa/product/env".into());
+        assert_eq!(
+            app.duplicate_problem().as_deref(),
+            Some("`/qa/product/env` already exists. Choose another name.")
+        );
+        assert!(app.name_exists("/dev/product/env"));
+        assert!(!app.name_exists("/uat/product/env"));
+
+        // The original name is refused with its own reason.
+        app.duplicate.as_mut().unwrap().input =
+            input::user_input::UserInput::with_text("/dev/product/env");
+        assert!(app
+            .duplicate_problem()
+            .unwrap()
+            .contains("same as the original"));
     }
 
     #[test]

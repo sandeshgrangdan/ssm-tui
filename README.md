@@ -104,6 +104,7 @@ Options:
 | `/` | Filter the list. `Enter` or `Esc` closes the filter box and keeps the filter |
 | `r` | Reload the list in the background |
 | `H` (`Shift` + `h`) | Open the version history of the selected parameter or secret, with the changes between versions |
+| `D` (`Shift` + `d`) | Duplicate the selected parameter or secret under a new name |
 | `y` | Copy the whole value of the selected parameter or secret to the clipboard |
 | `z` | Copy view: show the content alone on the whole screen, to select several lines with the mouse |
 | `m` | Turn the mouse on or off |
@@ -120,6 +121,32 @@ Options:
 | `Shift` + drag | Select text while the mouse is on (most Linux and Windows terminals) |
 | `Option` + drag | The same in iTerm2 on macOS. In the macOS Terminal app it is `Fn` + drag |
 | `m` | Turn the mouse off. A plain drag then selects text, as in any terminal. Press `m` again to turn it back on |
+
+### Duplicating to another environment
+
+Press `D` (`Shift` + `d`) on a parameter or a secret to copy it to a new name, for example from `/dev/product/env` to `/qa/product/env`, and later on to `uat` and `prod`.
+
+```
+╭ + Duplicate parameter ───────────────────────────────────────────────────────────╮
+│                                                                                  │
+│  From:      /dev/product/env                                                     │
+│                                                                                  │
+│  New name:  /qa/product/env                                                      │
+│             ✓ This name is free.                                                 │
+│                                                                                  │
+│  Copies the value, type, tier, data type, description and KMS key.               │
+│  The original is not changed, and an existing name is never overwritten.         │
+│  Tab changes the environment in the name: dev → qa → uat → prod.                 │
+│                                                                                  │
+╰────────────────────────── Tab: next environment   Enter: duplicate   Esc: cancel ╯
+```
+
+- **The new name is suggested for you.** When the name has a part that is `dev`, `qa`, `uat` or `prod`, the box opens with the next one already filled in. `Tab` moves on to the one after.
+- **Or type any name.** `Left`, `Right`, `Home`, `End` and `Backspace` edit it.
+- **`Enter` makes the copy** and selects it in the list, so you can press `e` to change the values that differ in that environment.
+- **The name is checked as you type.** It is green with "This name is free" when it can be used, and red when it already exists in the list or is the same as the original. `Enter` does nothing to AWS while it is red.
+- **Nothing is overwritten.** If the name was created by someone else after your list loaded, AWS still refuses it, you get a message and the box stays open.
+- **What is copied.** For a parameter: the value as it is in AWS now, the type, tier, data type, description and, for a SecureString, the KMS key. For a secret: the value, description, KMS key and tags. Not copied: parameter tags and policies, and the rotation settings, resource policy and replicas of a secret.
 
 ### Version history and changes
 
@@ -255,7 +282,7 @@ Your AWS identity needs these actions for the service you use:
 | Service | Actions |
 | --- | --- |
 | Parameter Store | `ssm:DescribeParameters`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParameterHistory`, `ssm:PutParameter`, `ssm:DeleteParameter` |
-| Secrets Manager | `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:ListSecretVersionIds`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
+| Secrets Manager | `secretsmanager:TagResource` (to duplicate a secret that has tags), `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:ListSecretVersionIds`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
 
 Encrypted values (SecureString parameters, and secrets with your own KMS key) also need `kms:Decrypt` on that key, and `kms:GenerateDataKey` to write secrets.
 

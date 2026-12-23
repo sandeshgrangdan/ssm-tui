@@ -697,6 +697,181 @@ impl App {
         }
     }
 
+    /// Puts a parameter that was just created into the list, clears the
+    /// filter so the whole list is shown, and selects it.
+    ///
+    /// The parameter is read back from AWS. If AWS is slow to show it, what
+    /// was just sent is used, so the list is still complete.
+    #[allow(clippy::too_many_arguments)]
+    async fn adopt_new_parameter(
+        &mut self,
+        client: &Client,
+        name: &str,
+        sent_value: String,
+        ps_type: ParameterType,
+        ps_tier: ParameterTier,
+        data_type: &str,
+        description: Option<String>,
+    ) {
+        let name = name.to_string();
+        let created = client
+            .get_parameter()
+            .name(&name)
+            .with_decryption(true)
+            .send()
+            .await
+            .ok()
+            .and_then(|output| output.parameter);
+
+        let value = match created {
+            Some(param) => ParameterStoreMetadata {
+                name: Some(name.clone()),
+                arn: param.arn,
+                value: param.value,
+                store_type: param.r#type,
+                version: param.version,
+                last_modified_date: param.last_modified_date,
+            },
+            None => ParameterStoreMetadata {
+                name: Some(name.clone()),
+                arn: None,
+                value: Some(sent_value),
+                store_type: Some(ps_type.clone()),
+                version: 1,
+                last_modified_date: None,
+            },
+        };
+
+        let metadata = match aws::parameter_store::get_ps_metadata(&name, client).await {
+            PsMetadata::Data(data) => *data,
+            PsMetadata::None => ParameterMetadata::builder()
+                .name(&name)
+                .r#type(ps_type)
+                .tier(ps_tier)
+                .data_type(data_type)
+                .version(1)
+                .set_description(description)
+                .last_modified_date(DateTime::from(SystemTime::now()))
+                .build(),
+        };
+
+        let stores = &mut self.parameter_stores;
+        match stores
+            .ps_values
+            .iter_mut()
+            .find(|param| param.name.as_deref() == Some(&name))
+        {
+            Some(existing) => *existing = value,
+            None => stores.ps_values.push(value),
+        }
+        match stores
+            .ps_metadata
+            .iter_mut()
+            .find(|param| param.name.as_deref() == Some(&name))
+        {
+            Some(existing) => *existing = metadata,
+            None => stores.ps_metadata.push(metadata),
+        }
+        if !stores.items.contains(&name) {
+            stores.items.push(name.clone());
+        }
+
+        self.search.1.submit_message();
+        self.set_ps_list();
+        let index = self
+            .parameter_stores
+            .display_items
+            .iter()
+            .position(|item| item == &name);
+        self.parameter_stores.state.select(index);
+        self.selected_tab = crate::app::SelectedTab::List;
+        self.reset_details_scroll();
+    }
+
+    /// Copies the parameter `source` to the new name `name`: its value, type,
+    /// tier, data type, description and, for a SecureString, its KMS key.
+    /// The original is not touched and an existing name is never replaced.
+    /// False when it did not work; a message says why.
+    pub async fn duplicate_parameter(&mut self, source: &str, name: &str) -> bool {
+        let Some(client) = self.ssm_client() else {
+            self.set_error("The AWS client is not ready.");
+            return false;
+        };
+
+        // The value as it is in AWS now, not as it was when the list loaded.
+        let value = match aws::parameter_store::get_ps_value(source, &client).await {
+            Ok(value) => value,
+            Err(err) => {
+                self.set_error(format!("Could not read `{source}`. {err}"));
+                return false;
+            }
+        };
+
+        let ps_type = self
+            .parameter_stores
+            .ps_values
+            .iter()
+            .find(|param| param.name.as_deref() == Some(source))
+            .and_then(|param| param.store_type.clone())
+            .unwrap_or(ParameterType::String);
+        let metadata = self
+            .parameter_stores
+            .ps_metadata
+            .iter()
+            .find(|param| param.name.as_deref() == Some(source))
+            .cloned();
+        let ps_tier = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.tier.clone())
+            .unwrap_or(ParameterTier::Standard);
+        let data_type = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.data_type.clone())
+            .unwrap_or_else(|| String::from("text"));
+        let description = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.description.clone())
+            .filter(|description| !description.is_empty());
+        // Only a SecureString has a key.
+        let key_id = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.key_id.clone())
+            .filter(|_| ps_type == ParameterType::SecureString);
+
+        let sent = client
+            .put_parameter()
+            .name(name)
+            .value(value.clone())
+            .overwrite(false)
+            .r#type(ps_type.clone())
+            .tier(ps_tier.clone())
+            .set_description(description.clone())
+            .set_data_type(data_type_to_send(Some(&data_type)).map(str::to_string))
+            .set_key_id(key_id)
+            .send()
+            .await;
+        if let Err(err) = sent {
+            self.set_error(format!(
+                "Could not duplicate to `{name}`. {}",
+                error_text(&err)
+            ));
+            return false;
+        }
+
+        self.adopt_new_parameter(
+            &client,
+            name,
+            value,
+            ps_type,
+            ps_tier,
+            &data_type,
+            description,
+        )
+        .await;
+        self.set_info(format!("Duplicated `{source}` to `{name}`."));
+        true
+    }
+
     /// The data type chosen in the add form.
     pub fn new_data_type(&self) -> &'static str {
         DATA_TYPES[self.ps_data_type % DATA_TYPES.len()]
@@ -772,82 +947,16 @@ impl App {
             return;
         }
 
-        // Read the new parameter back. If AWS is slow to show it, fall back
-        // to what was just sent so the list is still complete.
-        let created = client
-            .get_parameter()
-            .name(&name)
-            .with_decryption(true)
-            .send()
-            .await
-            .ok()
-            .and_then(|output| output.parameter);
-
-        let value = match created {
-            Some(param) => ParameterStoreMetadata {
-                name: Some(name.clone()),
-                arn: param.arn,
-                value: param.value,
-                store_type: param.r#type,
-                version: param.version,
-                last_modified_date: param.last_modified_date,
-            },
-            None => ParameterStoreMetadata {
-                name: Some(name.clone()),
-                arn: None,
-                value: Some(first_value),
-                store_type: Some(self.ps_type.clone()),
-                version: 1,
-                last_modified_date: None,
-            },
-        };
-
-        let metadata = match aws::parameter_store::get_ps_metadata(&name, &client).await {
-            PsMetadata::Data(data) => *data,
-            PsMetadata::None => ParameterMetadata::builder()
-                .name(&name)
-                .r#type(self.ps_type.clone())
-                .tier(self.ps_tier.clone())
-                .data_type(data_type)
-                .version(1)
-                .set_description(description)
-                .last_modified_date(DateTime::from(SystemTime::now()))
-                .build(),
-        };
-
-        let stores = &mut self.parameter_stores;
-        match stores
-            .ps_values
-            .iter_mut()
-            .find(|param| param.name.as_deref() == Some(&name))
-        {
-            Some(existing) => *existing = value,
-            None => stores.ps_values.push(value),
-        }
-        match stores
-            .ps_metadata
-            .iter_mut()
-            .find(|param| param.name.as_deref() == Some(&name))
-        {
-            Some(existing) => *existing = metadata,
-            None => stores.ps_metadata.push(metadata),
-        }
-        if !stores.items.contains(&name) {
-            stores.items.push(name.clone());
-        }
-
-        // Clear the filter so the whole list is shown, then put the cursor on
-        // the new parameter.
-        self.search.1.submit_message();
-        self.set_ps_list();
-        let index = self
-            .parameter_stores
-            .display_items
-            .iter()
-            .position(|item| item == &name);
-        self.parameter_stores.state.select(index);
-        self.selected_tab = crate::app::SelectedTab::List;
-        self.reset_details_scroll();
+        self.adopt_new_parameter(
+            &client,
+            &name,
+            first_value,
+            self.ps_type.clone(),
+            self.ps_tier.clone(),
+            data_type,
+            description,
+        )
+        .await;
 
         self.add_ps.0 = false;
         self.add_ps_desc.0 = false;

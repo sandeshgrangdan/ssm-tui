@@ -455,6 +455,70 @@ impl App {
         true
     }
 
+    /// Copies the secret `source` to the new name `name`: its value,
+    /// description, KMS key and tags. The original is not touched and an
+    /// existing name is never replaced. False when it did not work; a
+    /// message says why.
+    pub async fn duplicate_secret(&mut self, source: &str, name: &str) -> bool {
+        let Some(client) = self.secrets_client() else {
+            return false;
+        };
+
+        let value = match get_secret_value(&client, source).await {
+            Ok(value) if value.is_binary => {
+                self.set_error("Binary secrets can't be duplicated here.");
+                return false;
+            }
+            Ok(value) => value,
+            Err(err) => {
+                self.set_error(format!("Could not read `{source}`. {err}"));
+                return false;
+            }
+        };
+
+        let entry = self.secrets.entry(source).cloned().unwrap_or_default();
+        let mut request = client
+            .create_secret()
+            .name(name)
+            .secret_string(&value.text)
+            .set_kms_key_id(entry.kms_key_id.clone());
+        if let Some(description) = entry.description.as_deref().filter(|text| !text.is_empty()) {
+            request = request.description(description);
+        }
+        // Tags that start with "aws:" are set by AWS and can't be copied.
+        for (key, tag_value) in entry
+            .tags
+            .iter()
+            .filter(|(key, _)| !key.starts_with("aws:"))
+        {
+            request = request.tags(Tag::builder().key(key).value(tag_value).build());
+        }
+        if let Err(err) = request.send().await {
+            self.set_error(format!(
+                "Could not duplicate to `{name}`. {}",
+                error_text(&err)
+            ));
+            return false;
+        }
+
+        self.refresh_secret(&client, name).await;
+        self.secrets.values.insert(
+            name.to_string(),
+            SecretValue {
+                text: value.text,
+                ..SecretValue::default()
+            },
+        );
+
+        // Clear the search so the copy is visible, then select it.
+        self.search.1.submit_message();
+        self.secrets.apply_filter(&self.search.1.input);
+        self.secrets.select_by_name(name);
+        self.reset_details_scroll();
+        self.set_info(format!("Duplicated `{source}` to `{name}`."));
+        true
+    }
+
     /// Deletes the selected secret the way the delete popup is set up.
     pub async fn delete_selected_secret(&mut self) {
         let Some(name) = self.secrets.selected_name().cloned() else {

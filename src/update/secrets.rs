@@ -53,6 +53,9 @@ async fn normal_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut T
         KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
         KeyCode::Char('m') | KeyCode::Char('M') => super::toggle_mouse(app, tui),
         KeyCode::Char('z') | KeyCode::Char('Z') => super::open_copy_view(app, tui),
+        KeyCode::Char('D') if !key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.open_duplicate()
+        }
         KeyCode::Char('H') => {
             tui.draw_busy(app, "Reading history");
             app.open_history().await;

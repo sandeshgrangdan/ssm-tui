@@ -26,6 +26,7 @@ const GENERAL: Section = (
         ("h l ← →", "select the left or right panel"),
         ("r", "reload the list in the background"),
         ("H", "version history and changes (Shift-h)"),
+        ("D", "duplicate under a new name (Shift-d)"),
         ("y", "copy the whole value to the clipboard"),
         ("z", "copy view: the content alone, to select it"),
         ("m", "turn the mouse on or off"),
@@ -59,6 +60,18 @@ const HISTORY: Section = (
         ("z", "copy view of the changes shown"),
         ("m", "mouse off, to select text by dragging"),
         ("Esc q", "close"),
+    ],
+);
+
+const DUPLICATE: Section = (
+    "[ Duplicate ]",
+    &[
+        ("D", "open the box, with a suggested name"),
+        ("Tab", "next of dev, qa, uat, prod in the name"),
+        ("← →", "move in the name to edit it"),
+        ("Enter", "make the copy and select it"),
+        ("Esc", "cancel"),
+        ("", "never overwrites an existing name"),
     ],
 );
 
@@ -190,7 +203,7 @@ pub fn help_columns(service: Service) -> (Vec<Line<'static>>, Vec<Line<'static>>
         Service::SecretsManager => SECRETS_MANAGER,
     };
     (
-        section_lines(&[GENERAL, MOUSE, FILTER, GOOD_TO_KNOW]),
+        section_lines(&[GENERAL, MOUSE, FILTER, DUPLICATE, GOOD_TO_KNOW]),
         section_lines(&[service_sections, &[HISTORY]].concat()),
     )
 }

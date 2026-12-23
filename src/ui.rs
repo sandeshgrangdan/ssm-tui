@@ -84,6 +84,10 @@ pub fn render(app: &mut App, f: &mut Frame) {
         ui_block::history::render(app, f);
     }
 
+    if app.duplicate.is_some() {
+        ui_block::duplicate::render(app, f);
+    }
+
     if app.show_help {
         ui_block::help::render(app, f);
     }
@@ -296,7 +300,7 @@ mod tests {
         let mut app = secrets_app();
         assert!(screen(&mut app).contains("<H> History"));
         app.service = Service::ParameterStore;
-        assert!(screen(&mut app).contains("<H> History and diff"));
+        assert!(screen(&mut app).contains("<H> History  <D> Duplicate"));
     }
 
     #[test]
@@ -460,6 +464,44 @@ mod tests {
         assert!(text.contains("reloading…"));
         assert!(text.contains("prod/app/token"));
         assert!(!text.contains("Reading the list from AWS."));
+    }
+
+    #[test]
+    fn duplicate_box_shows_the_original_and_the_suggested_name() {
+        let mut app = secrets_app();
+        app.secrets.set_entries(vec![SecretEntry {
+            name: "dev/product/db".into(),
+            ..SecretEntry::default()
+        }]);
+        app.secrets.apply_filter("");
+        app.list_select(0);
+        app.open_duplicate();
+        let text = screen(&mut app);
+        assert!(text.contains("+ Duplicate secret"));
+        assert!(text.contains("From:      dev/product/db"));
+        assert!(text.contains("New name:  qa/product/db"));
+        assert!(text.contains("✓ This name is free."));
+        assert!(text.contains("dev → qa → uat → prod"));
+        assert!(text.contains("Enter: duplicate"));
+        assert!(text.contains("<D> Duplicate"));
+
+        // A name that exists is marked, in red.
+        app.secrets.upsert_entry(SecretEntry {
+            name: "qa/product/db".into(),
+            ..SecretEntry::default()
+        });
+        let backend = TestBackend::new(130, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(&mut app, f)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("✗ `qa/product/db` already exists. Choose another name."));
+        let at = buffer
+            .content()
+            .iter()
+            .position(|cell| cell.symbol() == "✗")
+            .unwrap();
+        assert_eq!(buffer.content()[at].fg, Color::LightRed);
     }
 
     #[test]

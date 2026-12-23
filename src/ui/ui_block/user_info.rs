@@ -10,13 +10,13 @@ pub fn render_user_info(app: &mut App, f: &mut Frame, layout: Rect) {
         Service::ParameterStore => vec![
             "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
             "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
-            "<H> History and diff".into(),
+            "<H> History  <D> Duplicate".into(),
             "<Tab> Switch to Secrets Manager".into(),
         ],
         Service::SecretsManager => vec![
-            "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
+            "<a> Add  <e> Edit  <D> Duplicate".into(),
             "<v> Show/hide  <p> View  <H> History".into(),
-            "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
+            "<r> Reload  <?> Help  <Ctrl-d> Delete".into(),
             "<Tab> Switch to Parameter Store".into(),
         ],
     };
