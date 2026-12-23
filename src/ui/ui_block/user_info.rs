@@ -24,6 +24,10 @@ pub fn render_user_info(app: &mut App, f: &mut Frame, layout: Rect) {
         ],
     };
 
+    text.push(Line::from(format!(
+        "<y> Copy value  <m> Mouse: {}",
+        if app.mouse_enabled { "on" } else { "off" }
+    )));
     text.push(Line::from(vec![
         Span::styled("Service: ", Style::default().fg(Color::LightYellow)),
         app.service.label().light_magenta().bold(),

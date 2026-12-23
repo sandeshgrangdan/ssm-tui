@@ -24,6 +24,8 @@ use crate::{app::App, ui};
 pub struct Tui {
     /// Interface to the Terminal.
     terminal: DefaultTerminal,
+    /// Is the TUI listening to the mouse?
+    mouse: bool,
 }
 // ANCHOR_END: tui
 
@@ -31,7 +33,10 @@ pub struct Tui {
 impl Tui {
     /// Constructs a new instance of [`Tui`].
     pub fn new(terminal: DefaultTerminal) -> Self {
-        Self { terminal }
+        Self {
+            terminal,
+            mouse: false,
+        }
     }
 
     /// Initializes the terminal interface.
@@ -95,6 +100,26 @@ impl Tui {
         Ok(())
     }
 
+    /// Turns mouse listening on or off.
+    ///
+    /// On: the TUI gets the wheel and clicks. Off: the terminal keeps the
+    /// mouse, so dragging selects text to copy. The wheel then still scrolls
+    /// in most terminals, because they send it as arrow keys ("alternate
+    /// scroll", asked for here).
+    pub fn set_mouse(&mut self, on: bool) {
+        use std::io::Write;
+
+        self.mouse = on;
+        let mut stdout = io::stdout();
+        if on {
+            let _ = crossterm::execute!(stdout, EnableMouseCapture);
+        } else {
+            let _ = crossterm::execute!(stdout, DisableMouseCapture);
+            let _ = stdout.write_all(b"\x1b[?1007h");
+            let _ = stdout.flush();
+        }
+    }
+
     pub fn init_vim(&mut self) -> Result<()> {
         // The editor gets the mouse while it is open.
         let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
@@ -105,7 +130,7 @@ impl Tui {
 
     pub fn exit_vim(&mut self) -> Result<()> {
         self.terminal = ratatui::init();
-        let _ = crossterm::execute!(io::stdout(), EnableMouseCapture);
+        self.set_mouse(self.mouse);
 
         Ok(())
     }

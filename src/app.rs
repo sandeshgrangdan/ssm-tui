@@ -18,6 +18,7 @@ use secrets::{SecretEntry, SecretsState};
 
 // Public mod
 pub mod aws;
+pub mod clipboard;
 pub mod editor;
 pub mod input;
 pub mod secrets;
@@ -121,6 +122,11 @@ pub struct Args {
     /// Service to open first: `ps` (Parameter Store) or `sm` (Secrets Manager).
     #[arg(short, long, value_enum, default_value_t = Service::ParameterStore)]
     pub service: Service,
+
+    /// Start with the mouse off, so that dragging selects text as in any
+    /// terminal. Press `m` inside the TUI to turn the mouse on or off.
+    #[arg(long)]
+    pub no_mouse: bool,
 }
 
 /// Application.
@@ -144,6 +150,9 @@ pub struct App {
     ssm_client: SsmClient,
     pub args: Args,
     pub show_help: bool,
+    /// Does the TUI listen to the mouse (wheel and click)? When off, the
+    /// terminal handles the mouse itself and dragging selects text.
+    pub mouse_enabled: bool,
     /// How far the help page is scrolled, and how far it can go.
     pub help_scroll: u16,
     pub help_max_scroll: u16,
@@ -193,6 +202,7 @@ impl App {
             busy: None,
             areas: PanelAreas::default(),
             details_lines: 0,
+            mouse_enabled: !args.no_mouse,
             args,
             help_scroll: 0,
             help_max_scroll: 0,
@@ -295,6 +305,66 @@ impl App {
         match self.service {
             Service::ParameterStore => self.parameter_stores.state.select(Some(index)),
             Service::SecretsManager => self.secrets.state.select(Some(index)),
+        }
+    }
+
+    /// The whole value of the selected parameter or secret, as stored.
+    /// For a secret, the reason it can't be copied when it is still hidden.
+    pub fn selected_value_text(&self) -> Result<String, String> {
+        match self.service {
+            Service::ParameterStore => {
+                let name = self
+                    .selected_ps_name()
+                    .ok_or_else(|| String::from("Select a parameter first."))?;
+                Ok(self
+                    .parameter_stores
+                    .ps_values
+                    .iter()
+                    .find(|param| param.name.as_deref() == Some(name))
+                    .and_then(|param| param.value.clone())
+                    .unwrap_or_default())
+            }
+            Service::SecretsManager => {
+                if self.secrets.selected_name().is_none() {
+                    return Err(String::from("Select a secret first."));
+                }
+                match self.secrets.selected_value() {
+                    Some(value) if value.is_binary => {
+                        Err(String::from("Binary secrets can't be copied here."))
+                    }
+                    Some(value) => Ok(value.text.clone()),
+                    None => Err(String::from(
+                        "The secret value is hidden. Press v to show it, then y to copy it.",
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Copies the selected value to the clipboard and says how it went.
+    pub fn copy_selected_value(&mut self) {
+        let text = match self.selected_value_text() {
+            Ok(text) => text,
+            Err(reason) => {
+                self.set_error(reason);
+                return;
+            }
+        };
+        let lines = text.lines().count();
+        let size = if lines == 1 {
+            String::from("1 line")
+        } else {
+            format!("{lines} lines")
+        };
+
+        match clipboard::copy(&text) {
+            Ok(clipboard::Method::Program(_)) => {
+                self.set_info(format!("Copied {size} to the clipboard."))
+            }
+            Ok(clipboard::Method::Terminal) => self.set_info(format!(
+                "Sent {size} to the terminal clipboard. If paste is empty, install wl-clipboard or xclip."
+            )),
+            Err(err) => self.set_error(format!("Could not copy. {err}")),
         }
     }
 
@@ -618,6 +688,72 @@ mod tests {
         assert_eq!(app.help_scroll, 5);
         app.close_help();
         assert_eq!((app.show_help, app.help_scroll), (false, 0));
+    }
+
+    #[test]
+    fn mouse_is_on_unless_the_flag_turns_it_off() {
+        assert!(App::new(Args::parse_from(["ssm-tui"])).mouse_enabled);
+        assert!(!App::new(Args::parse_from(["ssm-tui", "--no-mouse"])).mouse_enabled);
+    }
+
+    #[test]
+    fn the_copied_parameter_value_is_the_whole_stored_text() {
+        use aws::parameter_store::ParameterStoreMetadata;
+
+        let mut app = App::new(Args::default());
+        assert_eq!(
+            app.selected_value_text().unwrap_err(),
+            "Select a parameter first."
+        );
+
+        app.parameter_stores.items = vec!["/a".into()];
+        app.parameter_stores.ps_values = vec![ParameterStoreMetadata {
+            name: Some("/a".into()),
+            arn: None,
+            value: Some("A=1\nB=2".into()),
+            last_modified_date: None,
+            version: 1,
+            store_type: None,
+        }];
+        app.set_ps_list();
+        app.list_select(0);
+        assert_eq!(app.selected_value_text().unwrap(), "A=1\nB=2");
+    }
+
+    #[test]
+    fn a_hidden_or_binary_secret_is_not_copied() {
+        use secrets::SecretValue;
+
+        let mut app = App::new(Args::default());
+        app.service = Service::SecretsManager;
+        assert_eq!(
+            app.selected_value_text().unwrap_err(),
+            "Select a secret first."
+        );
+
+        app.secrets.set_entries(vec![SecretEntry {
+            name: "s".into(),
+            ..SecretEntry::default()
+        }]);
+        app.secrets.apply_filter("");
+        app.list_select(0);
+        assert!(app.selected_value_text().unwrap_err().contains("hidden"));
+
+        let shown = SecretValue {
+            text: r#"{"k":"v"}"#.into(),
+            ..SecretValue::default()
+        };
+        app.secrets.values.insert("s".into(), shown.clone());
+        assert_eq!(app.selected_value_text().unwrap(), r#"{"k":"v"}"#);
+
+        app.secrets.values.insert(
+            "s".into(),
+            SecretValue {
+                is_binary: true,
+                ..shown
+            },
+        );
+        assert!(app.selected_value_text().unwrap_err().contains("Binary"));
     }
 
     #[test]

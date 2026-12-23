@@ -50,6 +50,8 @@ async fn normal_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut T
         KeyCode::Tab => app.switch_service(),
         KeyCode::Char('?') => app.show_help = !app.show_help,
         KeyCode::Char('/') => app.toggle_search(),
+        KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
+        KeyCode::Char('m') | KeyCode::Char('M') => super::toggle_mouse(app, tui),
 
         KeyCode::Char('d') | KeyCode::Char('D')
             if ctrl && app.secrets.selected_name().is_some() =>

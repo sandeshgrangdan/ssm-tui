@@ -9,7 +9,8 @@ A terminal UI (TUI) to browse, search, create, edit and delete **AWS Systems Man
 - **Parameter Store:** list, filter by name or content, add, edit in your editor, delete.
 - **Secrets Manager:** list, view, create, edit and delete secrets, with a key/value form like the AWS console.
 - **Switch** between the two services with `Tab`.
-- **Mouse:** scroll with the wheel and click to select.
+- **Mouse:** scroll with the wheel and click to select. Turn it off with `m` when you want to select text.
+- **Copy:** `y` puts the whole value on the clipboard.
 - **Stays responsive:** lists load in the background with a spinner, and errors show as a short message instead of closing the TUI.
 
 Press `?` inside the TUI at any time to see the keys for the screen you are on.
@@ -30,12 +31,12 @@ Press `?` inside the TUI at any time to see the keys for the screen you are on.
 
 ### Install prebuilt binaries via shell script (Linux, macOS)
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.0/ssm-tui-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.1/ssm-tui-installer.sh | sh
 ```
 
 ### Install prebuilt binaries via powershell script (Windows)
 ```bash
-powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.0/ssm-tui-installer.ps1 | iex"
+powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.1/ssm-tui-installer.ps1 | iex"
 ```
 
 ### Cargo
@@ -63,6 +64,7 @@ cd target/release/
 ssm-tui                               # default profile and region, opens Parameter Store
 ssm-tui -p my-profile -r us-east-1    # pick an AWS profile and region
 ssm-tui --service sm                  # open Secrets Manager first
+ssm-tui --no-mouse                    # start with the mouse off (drag selects text)
 ```
 
 ```
@@ -75,6 +77,7 @@ Options:
   -p, --profile <PROFILE>  Name of your AWS profile [default: None]
   -r, --region <REGION>    AWS Region [default: None]
   -s, --service <SERVICE>  Service to open first: `ps` (Parameter Store) or `sm` (Secrets Manager) [default: ps] [possible values: ps, sm]
+      --no-mouse           Start with the mouse off, so that dragging selects text as in any terminal. Press `m` inside the TUI to turn the mouse on or off
   -h, --help               Print help (see more with '--help')
   -V, --version            Print version
 ```
@@ -98,6 +101,8 @@ Options:
 | `h` `l` / `Left` `Right` | Select the left or right panel |
 | `/` | Filter the list. `Enter` or `Esc` closes the filter box and keeps the filter |
 | `r` | Reload the list in the background |
+| `y` | Copy the whole value of the selected parameter or secret to the clipboard |
+| `m` | Turn the mouse on or off |
 | `?` | Show or hide the help page (`j` `k` or the wheel scroll it) |
 | `Ctrl-c` | Quit |
 
@@ -108,7 +113,20 @@ Options:
 | Wheel over the list | Move up and down the list |
 | Wheel over the value | Scroll the value. You don't need to select the panel first |
 | Click | Select a list item or a panel |
-| `Shift` + drag | Select text to copy (the plain drag belongs to the TUI) |
+| `Shift` + drag | Select text while the mouse is on |
+| `m` | Turn the mouse off. A plain drag then selects text, as in any terminal. Press `m` again to turn it back on |
+
+### Copying text
+
+A terminal gives the mouse either to the program or to text selection, not both. So there are three ways to copy:
+
+- **`y` copies the whole value** of the selected parameter or secret, including the lines that don't fit on screen. This is the quickest way and works whether the mouse is on or off. A secret must be shown with `v` first.
+- **`m` turns the mouse off.** Dragging then selects text exactly as it does in a normal terminal, and your terminal's own copy shortcut works. The top-right box shows `Mouse: on` or `Mouse: off`. In most terminals the wheel still scrolls the selected panel while the mouse is off.
+- **`Shift` + drag** selects text without turning the mouse off.
+
+Start with `ssm-tui --no-mouse` if you prefer the mouse off from the beginning.
+
+`y` uses `wl-copy` (Wayland), `xclip` or `xsel` (X11), `pbcopy` (macOS) or `clip` (Windows) when one is installed. Without one, for example over SSH, it asks the terminal to set the clipboard, which most modern terminals support. A copied value stays in your clipboard, and in any clipboard history tool, until you copy something else.
 
 ### Parameter Store
 
@@ -176,7 +194,8 @@ If something is missing, the TUI shows the AWS error as a message and keeps runn
 
 - **"Could not list parameters" or "Could not list secrets":** check the profile and region (`-p`, `-r`) and the permissions above.
 - **The wrong editor opens:** set `$EDITOR`, for example `export EDITOR=nvim` in your shell profile.
-- **Can't select text with the mouse:** hold `Shift` while dragging.
+- **Can't select text with the mouse:** press `m` to turn the mouse off, or hold `Shift` while dragging. To copy a whole value, press `y`.
+- **`y` says "sent to the terminal clipboard" but paste is empty:** your terminal does not accept clipboard requests. Install `wl-clipboard` (Wayland) or `xclip` (X11).
 - **A new parameter or secret is missing after a reload:** AWS can take a few seconds to list it. Press `r` again.
 
 ## Setup Instructions (Development)
