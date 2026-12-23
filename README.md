@@ -101,6 +101,7 @@ Options:
 | `h` `l` / `Left` `Right` | Select the left or right panel |
 | `/` | Filter the list. `Enter` or `Esc` closes the filter box and keeps the filter |
 | `r` | Reload the list in the background |
+| `H` (`Shift` + `h`) | Open the version history of the selected parameter or secret, with the changes between versions |
 | `y` | Copy the whole value of the selected parameter or secret to the clipboard |
 | `m` | Turn the mouse on or off |
 | `?` | Show or hide the help page (`j` `k` or the wheel scroll it) |
@@ -115,6 +116,27 @@ Options:
 | Click | Select a list item or a panel |
 | `Shift` + drag | Select text while the mouse is on |
 | `m` | Turn the mouse off. A plain drag then selects text, as in any terminal. Press `m` again to turn it back on |
+
+### Version history and changes
+
+Press `H` (`Shift` + `h`) on a parameter or a secret to see its earlier versions and what changed.
+
+The left side lists the versions, newest first, with the date. Parameters also show who made the change and any labels. Secrets show their staging labels, such as `AWSPREVIOUS`. The right side shows the changes: lines starting with `+` (green) were added, lines starting with `-` (red) were removed.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` | Go to an older or newer version |
+| `h` / `l` or `Tab` | Move between the version list and the changes. In the changes panel `j` / `k` scroll |
+| `d` | Change what the right side shows: what this version changed, how it differs from the current version, or its full value |
+| `y` | Copy the value of that version |
+| `PageDown` / `PageUp`, mouse wheel | Scroll the changes |
+| `Esc` or `q` | Close |
+
+Good to know:
+
+- Parameter Store keeps the last 100 versions of a parameter.
+- Secrets Manager keeps the current and previous versions, and older ones only for a while. ssm-tui reads up to the 20 newest. Opening the history reads these secret values from AWS.
+- A secret stored as one line of JSON is compared key by key, so one changed key shows as one changed line.
 
 ### Copying text
 
@@ -183,8 +205,8 @@ Your AWS identity needs these actions for the service you use:
 
 | Service | Actions |
 | --- | --- |
-| Parameter Store | `ssm:DescribeParameters`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:PutParameter`, `ssm:DeleteParameter` |
-| Secrets Manager | `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
+| Parameter Store | `ssm:DescribeParameters`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParameterHistory`, `ssm:PutParameter`, `ssm:DeleteParameter` |
+| Secrets Manager | `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:ListSecretVersionIds`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
 
 Encrypted values (SecureString parameters, and secrets with your own KMS key) also need `kms:Decrypt` on that key, and `kms:GenerateDataKey` to write secrets.
 

@@ -80,6 +80,10 @@ pub fn render(app: &mut App, f: &mut Frame) {
         ui_block::sm_delete::render(app, f);
     }
 
+    if app.history.is_some() {
+        ui_block::history::render(app, f);
+    }
+
     if app.show_help {
         ui_block::help::render(app, f);
     }
@@ -239,6 +243,51 @@ mod tests {
         assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: on"));
         app.mouse_enabled = false;
         assert!(screen(&mut app).contains("<y> Copy value  <m> Mouse: off"));
+    }
+
+    #[test]
+    fn history_view_lists_versions_and_shows_the_changes() {
+        use crate::app::history::{History, HistoryEntry};
+
+        let entry = |label: &str, value: &str, is_current: bool| HistoryEntry {
+            label: label.to_string(),
+            date: "01 Dec 2026 10:00".to_string(),
+            user: Some("alice".to_string()),
+            tags: vec![],
+            is_current,
+            value: Ok(value.to_string()),
+        };
+        let mut app = secrets_app();
+        app.history = Some(History::new(
+            Service::ParameterStore,
+            "/qa/my-app",
+            vec![
+                entry("v2", "HOST=a\nPORT=2", true),
+                entry("v1", "HOST=a\nPORT=1", false),
+            ],
+        ));
+        let text = screen(&mut app);
+        assert!(text.contains("+ History - Parameter Store - /qa/my-app"));
+        assert!(text.contains("Versions [2]"));
+        assert!(text.contains("v2  ● current"));
+        assert!(text.contains("01 Dec 2026 10:00 · alice"));
+        assert!(text.contains("Changes in this version: v1 → v2"));
+        assert!(text.contains("+1 -1"));
+        assert!(text.contains("- PORT=1"));
+        assert!(text.contains("+ PORT=2"));
+        assert!(text.contains("d: change view"));
+
+        // The mouse knows where the two panels are.
+        let history = app.history.as_ref().unwrap();
+        assert!(history.list_area.width > 0 && history.content_area.width > 0);
+    }
+
+    #[test]
+    fn key_hints_mention_history() {
+        let mut app = secrets_app();
+        assert!(screen(&mut app).contains("<H> History"));
+        app.service = Service::ParameterStore;
+        assert!(screen(&mut app).contains("<H> History and diff"));
     }
 
     #[test]

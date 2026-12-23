@@ -6,6 +6,7 @@ use crate::app::Service;
 use crate::app::{App, SelectedTab};
 use crate::tui::Tui;
 
+mod history;
 pub mod mouse;
 mod secrets;
 
@@ -52,6 +53,14 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
     if app.show_help {
         if key_event.kind == KeyEventKind::Press {
             help_keys(app, key_event);
+        }
+        return;
+    }
+
+    // So does the history view.
+    if app.history.is_some() {
+        if key_event.kind == KeyEventKind::Press {
+            history::keys(app, key_event);
         }
         return;
     }
@@ -118,6 +127,10 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             }
             KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
             KeyCode::Char('m') | KeyCode::Char('M') => toggle_mouse(app, tui),
+            KeyCode::Char('H') => {
+                tui.draw_busy(app, "Reading history");
+                app.open_history().await;
+            }
             KeyCode::Char('e') | KeyCode::Enter => open_editor(app, tui).await,
             _ => {}
         },

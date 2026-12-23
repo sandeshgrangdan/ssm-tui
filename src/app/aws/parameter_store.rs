@@ -12,6 +12,7 @@ use aws_sdk_ssm::{
 };
 use ratatui::text::Line;
 
+use crate::app::history::{format_secs, HistoryEntry};
 use crate::app::App;
 use crate::app::{
     aws::{self, error_text},
@@ -260,6 +261,56 @@ pub async fn get_ps_metadata(parameter_name: &str, client: &Client) -> PsMetadat
             return PsMetadata::None;
         }
     }
+}
+
+/// Every stored version of a parameter, newest first. Parameter Store keeps
+/// the last 100 versions.
+pub async fn get_parameter_history(
+    client: &Client,
+    name: &str,
+) -> Result<Vec<HistoryEntry>, String> {
+    let mut versions = vec![];
+    let mut next_token: Option<String> = None;
+
+    loop {
+        let page = client
+            .get_parameter_history()
+            .name(name)
+            .with_decryption(true)
+            .max_results(50)
+            .set_next_token(next_token)
+            .send()
+            .await
+            .map_err(|err| error_text(&err))?;
+
+        versions.extend(page.parameters.unwrap_or_default());
+
+        next_token = page.next_token;
+        if next_token.is_none() {
+            break;
+        }
+    }
+
+    versions.sort_by_key(|version| std::cmp::Reverse(version.version));
+    let newest = versions.first().map(|version| version.version);
+
+    Ok(versions
+        .into_iter()
+        .map(|version| HistoryEntry {
+            label: format!("v{}", version.version),
+            date: version
+                .last_modified_date
+                .map(|date| format_secs(date.secs()))
+                .unwrap_or_default(),
+            // The user comes as an ARN; its last part is the name.
+            user: version
+                .last_modified_user
+                .map(|user| user.rsplit('/').next().unwrap_or_default().to_string()),
+            tags: version.labels.unwrap_or_default(),
+            is_current: Some(version.version) == newest,
+            value: Ok(version.value.unwrap_or_default()),
+        })
+        .collect())
 }
 
 /// The file extension to edit a parameter value with, so that the editor

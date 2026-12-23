@@ -2,6 +2,7 @@ use aws_sdk_secretsmanager::{types::Tag, Client};
 
 use crate::app::{
     aws::error_text,
+    history::{format_secs, HistoryEntry},
     input::user_input::InputMode,
     secrets::{
         form::{same_value, FormMode, SecretForm},
@@ -159,6 +160,98 @@ pub async fn delete_secret(
     };
     request.send().await.map_err(|err| error_text(&err))?;
     Ok(())
+}
+
+/// The most versions of one secret whose values are read for the history.
+const MAX_SECRET_VERSIONS: usize = 20;
+
+/// The stored versions of a secret with their values, newest first.
+///
+/// Secrets Manager keeps the versions that carry a staging label (current,
+/// previous, pending) and, for a while, some older ones without a label.
+pub async fn get_secret_history(
+    client: &Client,
+    secret_id: &str,
+) -> Result<Vec<HistoryEntry>, String> {
+    let mut versions = vec![];
+    let mut next_token: Option<String> = None;
+
+    loop {
+        let page = client
+            .list_secret_version_ids()
+            .secret_id(secret_id)
+            .include_deprecated(true)
+            .max_results(100)
+            .set_next_token(next_token)
+            .send()
+            .await
+            .map_err(|err| error_text(&err))?;
+
+        versions.extend(page.versions.unwrap_or_default());
+
+        next_token = page.next_token;
+        if next_token.is_none() {
+            break;
+        }
+    }
+
+    versions.sort_by_key(|version| {
+        std::cmp::Reverse(version.created_date.map(|date| date.secs()).unwrap_or(0))
+    });
+    versions.truncate(MAX_SECRET_VERSIONS);
+
+    // Read all the values at the same time.
+    let mut reads = vec![];
+    for version in &versions {
+        let client = client.clone();
+        let secret_id = secret_id.to_string();
+        let version_id = version.version_id.clone().unwrap_or_default();
+        reads.push(tokio::spawn(async move {
+            client
+                .get_secret_value()
+                .secret_id(secret_id)
+                .version_id(version_id)
+                .send()
+                .await
+                .map_err(|err| error_text(&err))
+                .map(
+                    |output| match (output.secret_string, output.secret_binary) {
+                        (Some(text), _) => text,
+                        (None, Some(blob)) => {
+                            format!("<binary secret, {} bytes>", blob.as_ref().len())
+                        }
+                        (None, None) => String::new(),
+                    },
+                )
+        }));
+    }
+
+    let mut entries = vec![];
+    for (version, read) in versions.into_iter().zip(reads) {
+        let value = match read.await {
+            Ok(value) => value,
+            Err(err) => Err(err.to_string()),
+        };
+        let stages = version.version_stages.unwrap_or_default();
+        let id = version.version_id.unwrap_or_default();
+
+        entries.push(HistoryEntry {
+            label: id.chars().take(8).collect(),
+            date: version
+                .created_date
+                .map(|date| format_secs(date.secs()))
+                .unwrap_or_default(),
+            user: None,
+            is_current: stages.iter().any(|stage| stage == "AWSCURRENT"),
+            tags: if stages.is_empty() {
+                vec![String::from("no label")]
+            } else {
+                stages
+            },
+            value,
+        });
+    }
+    Ok(entries)
 }
 
 pub async fn restore_secret(client: &Client, secret_id: &str) -> Result<(), String> {

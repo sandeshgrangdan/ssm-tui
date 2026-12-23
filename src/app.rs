@@ -20,6 +20,7 @@ use secrets::{SecretEntry, SecretsState};
 pub mod aws;
 pub mod clipboard;
 pub mod editor;
+pub mod history;
 pub mod input;
 pub mod secrets;
 
@@ -171,6 +172,8 @@ pub struct App {
     pub areas: PanelAreas,
     /// Number of lines in the details panel, to stop scrolling at the end.
     pub details_lines: usize,
+    /// The version history view, while it is open.
+    pub history: Option<history::History>,
 }
 
 // ANCHOR: application_impl
@@ -202,6 +205,7 @@ impl App {
             busy: None,
             areas: PanelAreas::default(),
             details_lines: 0,
+            history: None,
             mouse_enabled: !args.no_mouse,
             args,
             help_scroll: 0,
@@ -368,6 +372,61 @@ impl App {
         }
     }
 
+    /// The name of the selected parameter or secret.
+    pub fn selected_name(&self) -> Option<String> {
+        match self.service {
+            Service::ParameterStore => self.selected_ps_name().cloned(),
+            Service::SecretsManager => self.secrets.selected_name().cloned(),
+        }
+    }
+
+    /// Opens the version history of the selected parameter or secret. On a
+    /// problem nothing opens and a message says why.
+    pub async fn open_history(&mut self) {
+        let Some(name) = self.selected_name() else {
+            self.set_error("Select an item first.");
+            return;
+        };
+
+        let entries = match self.service {
+            Service::ParameterStore => match self.ssm_client() {
+                Some(client) => aws::parameter_store::get_parameter_history(&client, &name).await,
+                None => Err(String::from("The AWS client is not ready.")),
+            },
+            Service::SecretsManager => match self.sm_client.clone() {
+                Some(client) => aws::secrets_manager::get_secret_history(&client, &name).await,
+                None => Err(String::from("The AWS client is not ready.")),
+            },
+        };
+
+        match entries {
+            Ok(entries) => {
+                self.history = Some(history::History::new(self.service, &name, entries));
+            }
+            Err(err) => self.set_error(format!("Could not read the history of `{name}`. {err}")),
+        }
+    }
+
+    /// Copies the value of the version selected in the history view.
+    pub fn copy_history_value(&mut self) {
+        let Some(entry) = self.history.as_ref().and_then(|history| history.selected()) else {
+            return;
+        };
+        let label = entry.label.clone();
+        match entry.value.clone() {
+            Err(reason) => self.set_error(format!("{label} can't be read. {reason}")),
+            Ok(text) => match clipboard::copy(&text) {
+                Ok(clipboard::Method::Program(_)) => {
+                    self.set_info(format!("Copied {label} to the clipboard."))
+                }
+                Ok(clipboard::Method::Terminal) => self.set_info(format!(
+                    "Sent {label} to the terminal clipboard. If paste is empty, install wl-clipboard or xclip."
+                )),
+                Err(err) => self.set_error(format!("Could not copy. {err}")),
+            },
+        }
+    }
+
     /// Scrolls the help page by `delta` lines, stopping at both ends.
     pub fn scroll_help(&mut self, delta: i16) {
         self.help_scroll = self
@@ -384,6 +443,7 @@ impl App {
     /// Is a form, popup or the help open on top of the panels?
     pub fn popup_open(&self) -> bool {
         self.show_help
+            || self.history.is_some()
             || self.add_ps.0
             || self.add_ps_desc.0
             || self.delete_ps.0
@@ -761,6 +821,10 @@ mod tests {
         let mut app = App::new(Args::default());
         assert!(!app.popup_open());
         app.show_help = true;
+        assert!(app.popup_open());
+
+        let mut app = App::new(Args::default());
+        app.history = Some(history::History::new(Service::ParameterStore, "/a", vec![]));
         assert!(app.popup_open());
     }
 

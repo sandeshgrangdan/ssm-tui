@@ -10,15 +10,12 @@ pub fn render_user_info(app: &mut App, f: &mut Frame, layout: Rect) {
         Service::ParameterStore => vec![
             "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
             "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
+            "<H> History and diff".into(),
             "<Tab> Switch to Secrets Manager".into(),
-            Line::from(vec![Span::styled(
-                "Use `e` or `Enter` to edit parameter store.",
-                Style::default().fg(Color::Magenta),
-            )]),
         ],
         Service::SecretsManager => vec![
             "<a> Add  <e> Edit  <Ctrl-d> Delete".into(),
-            "<v> Show/hide value  <p> View mode".into(),
+            "<v> Show/hide  <p> View  <H> History".into(),
             "<r> Reload  <?> Help  <Ctrl-c> Stop".into(),
             "<Tab> Switch to Parameter Store".into(),
         ],

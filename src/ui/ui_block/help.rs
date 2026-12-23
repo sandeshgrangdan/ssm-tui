@@ -25,6 +25,7 @@ const GENERAL: Section = (
         ("j k ↓ ↑", "move in the list, or scroll the content"),
         ("h l ← →", "select the left or right panel"),
         ("r", "reload the list in the background"),
+        ("H", "version history and changes (Shift-h)"),
         ("y", "copy the whole value to the clipboard"),
         ("m", "turn the mouse on or off"),
         ("?", "show or hide this help"),
@@ -39,6 +40,17 @@ const MOUSE: Section = (
         ("Click", "select a list item or a panel"),
         ("Shift-drag", "select text while the mouse is on"),
         ("Drag", "select text after m turned the mouse off"),
+    ],
+);
+
+const HISTORY: Section = (
+    "[ History view ]",
+    &[
+        ("j k ↓ ↑", "older or newer version"),
+        ("h l ← →", "version list or changes panel"),
+        ("d", "changes, compared with current, full value"),
+        ("y", "copy the value of that version"),
+        ("Esc q", "close"),
     ],
 );
 
@@ -169,7 +181,7 @@ pub fn help_columns(service: Service) -> (Vec<Line<'static>>, Vec<Line<'static>>
     };
     (
         section_lines(&[GENERAL, MOUSE, FILTER, GOOD_TO_KNOW]),
-        section_lines(service_sections),
+        section_lines(&[service_sections, &[HISTORY]].concat()),
     )
 }
 
@@ -321,6 +333,16 @@ mod tests {
         for service in [Service::ParameterStore, Service::SecretsManager] {
             let (left, right) = help_columns(service);
             assert!(widest(&left) + 4 + widest(&right) + 6 <= 120);
+        }
+    }
+
+    #[test]
+    fn help_explains_the_history_view() {
+        for service in [Service::ParameterStore, Service::SecretsManager] {
+            let help = text(&help_lines(service));
+            assert!(help.contains("H: version history and changes (Shift-h)"));
+            assert!(help.contains("[ History view ]"));
+            assert!(help.contains("d: changes, compared with current, full value"));
         }
     }
 

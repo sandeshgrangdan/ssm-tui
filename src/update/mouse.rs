@@ -20,6 +20,33 @@ pub fn update(app: &mut App, event: MouseEvent) {
         return;
     }
 
+    // In the history view the wheel scrolls the changes, or moves through
+    // the versions when the pointer is over the version list.
+    if let Some(history) = app.history.as_mut() {
+        let pointer = Position::new(event.column, event.row);
+        let over_versions = history.list_area.contains(pointer);
+        match event.kind {
+            MouseEventKind::ScrollDown if over_versions => history.next(),
+            MouseEventKind::ScrollUp if over_versions => history.previous(),
+            MouseEventKind::ScrollDown => history.scroll_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => history.scroll_by(-WHEEL_LINES),
+            MouseEventKind::Down(MouseButton::Left) if over_versions => {
+                history.focus_content = false;
+                // Each version takes two rows, below the border.
+                let area = history.list_area;
+                if event.row > area.y && event.row + 1 < area.y + area.height {
+                    let row = (event.row - area.y - 1) as usize;
+                    history.select(history.state.offset() + row / 2);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) if history.content_area.contains(pointer) => {
+                history.focus_content = true;
+            }
+            _ => {}
+        }
+        return;
+    }
+
     // A form or popup covers the panels.
     if app.popup_open() {
         return;
@@ -158,6 +185,56 @@ mod tests {
         assert_eq!(app.vertical_scroll, 0);
         update(&mut app, mouse(MouseEventKind::ScrollUp, 50, 15));
         assert_eq!(app.help_scroll, 1);
+    }
+
+    #[test]
+    fn mouse_works_inside_the_history_view() {
+        use crate::app::history::{History, HistoryEntry};
+
+        let entry = |label: &str, value: &str| HistoryEntry {
+            label: label.to_string(),
+            date: String::new(),
+            user: None,
+            tags: vec![],
+            is_current: label == "v3",
+            value: Ok(value.to_string()),
+        };
+        let mut app = app();
+        let mut history = History::new(
+            Service::ParameterStore,
+            "/app",
+            vec![
+                entry("v3", "1\n2\n3\n4\n5\n6\n7\n8"),
+                entry("v2", "1"),
+                entry("v1", ""),
+            ],
+        );
+        history.list_area = Rect::new(2, 2, 30, 20);
+        history.content_area = Rect::new(32, 2, 60, 20);
+        app.history = Some(history);
+
+        // Wheel over the changes scrolls them and leaves the list alone.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 10));
+        let history = app.history.as_ref().unwrap();
+        assert_eq!((history.scroll, history.state.selected()), (3, Some(0)));
+        assert_eq!(app.vertical_scroll, 0);
+
+        // Wheel over the versions moves to an older version.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 10));
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(1));
+
+        // A click on the third version (rows 7 and 8) selects it.
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 7),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(2));
+
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 50, 10),
+        );
+        assert!(app.history.as_ref().unwrap().focus_content);
     }
 
     #[test]
