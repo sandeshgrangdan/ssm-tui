@@ -22,6 +22,38 @@ async fn open_editor(app: &mut App, tui: &mut Tui) {
     }
 }
 
+/// Enter in the add form. A parameter with the data type text or json starts
+/// as `{}`, to be filled in with `e`. Any other data type is checked by AWS,
+/// so its first value is asked for in the editor before anything is added.
+async fn add_parameter(app: &mut App, tui: &mut Tui) {
+    let data_type = app.new_data_type();
+
+    let first_value = if crate::app::aws::parameter_store::starts_empty(data_type) {
+        String::from("{}")
+    } else {
+        let _ = tui.init_vim();
+        let typed = crate::app::editor::edit_text("", "txt");
+        let _ = tui.exit_vim();
+
+        match typed {
+            Ok(text) if !text.trim().is_empty() => text.trim().to_string(),
+            Ok(_) => {
+                app.set_error(format!(
+                    "The data type {data_type} needs a value. Nothing was added."
+                ));
+                return;
+            }
+            Err(err) => {
+                app.set_error(format!("Could not open the editor. {err}"));
+                return;
+            }
+        }
+    };
+
+    tui.draw_busy(app, "Adding parameter");
+    app.add(first_value).await;
+}
+
 fn help_keys(app: &mut App, key_event: KeyEvent) {
     match key_event.code {
         KeyCode::Char('c') | KeyCode::Char('C') if key_event.modifiers == KeyModifiers::CONTROL => {
@@ -221,6 +253,30 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
         InputMode::Editing
             if key_event.kind == KeyEventKind::Press && (app.add_ps.0 || app.add_ps_desc.0) =>
         {
+            // The list of data types takes the keys while it is open.
+            if app.data_type_picker.is_some() {
+                match key_event.code {
+                    KeyCode::Char('c') | KeyCode::Char('C')
+                        if key_event.modifiers == KeyModifiers::CONTROL =>
+                    {
+                        app.quit()
+                    }
+                    KeyCode::Enter => app.choose_data_type(),
+                    KeyCode::Esc => app.data_type_picker = None,
+                    KeyCode::Down | KeyCode::Tab => app.move_data_type_picker(1),
+                    KeyCode::Up | KeyCode::BackTab => app.move_data_type_picker(-1),
+                    // Ctrl-d again also moves on, as it did before.
+                    KeyCode::Char('d') | KeyCode::Char('D')
+                        if key_event.modifiers == KeyModifiers::CONTROL =>
+                    {
+                        app.move_data_type_picker(1)
+                    }
+                    KeyCode::Char(letter) => app.jump_data_type_picker(letter),
+                    _ => {}
+                }
+                return;
+            }
+
             match key_event.code {
                 KeyCode::Char('s') | KeyCode::Char('S')
                     if key_event.modifiers == KeyModifiers::CONTROL =>
@@ -242,11 +298,12 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                         _ => ParameterTier::Standard,
                     };
                 }
-                KeyCode::Enter => {
-                    tui.draw_busy(app, "Adding parameter");
-                    app.add().await;
-                    // open_editor(app, tui).await;
+                KeyCode::Char('d') | KeyCode::Char('D')
+                    if key_event.modifiers == KeyModifiers::CONTROL =>
+                {
+                    app.open_data_type_picker();
                 }
+                KeyCode::Enter => add_parameter(app, tui).await,
                 KeyCode::Char(to_insert) if app.add_ps.0 => {
                     app.add_ps.1.enter_char(to_insert);
                 }
@@ -282,6 +339,7 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                     app.add_ps_desc.0 = false;
                 }
                 KeyCode::Esc => {
+                    app.ps_data_type = 0;
                     app.add_ps.0 = false;
                     app.add_ps_desc.0 = false;
                     app.input_mode = InputMode::Normal;

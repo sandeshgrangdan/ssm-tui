@@ -356,6 +356,30 @@ mod tests {
     }
 
     #[test]
+    fn add_form_shows_the_data_type_and_its_key() {
+        let mut app = secrets_app();
+        app.service = Service::ParameterStore;
+        app.add_ps.0 = true;
+        let text = screen(&mut app);
+        assert!(text.contains("Data type: **text"));
+        assert!(text.contains("Ctrl-d: data type"));
+
+        // Ctrl-d opens the list, with a hint for each data type.
+        app.open_data_type_picker();
+        let text = screen(&mut app);
+        assert!(text.contains(">text            any text, not checked (default)"));
+        assert!(text.contains(" integer         a whole number"));
+        assert!(text.contains(" aws:account:id  a 12-digit AWS account id"));
+        assert!(text.contains("Enter: choose"));
+
+        app.move_data_type_picker(1);
+        app.choose_data_type();
+        let text = screen(&mut app);
+        assert!(text.contains("Data type: **json"));
+        assert!(!text.contains("Enter: choose"));
+    }
+
+    #[test]
     fn loader_shows_what_is_in_progress() {
         let mut app = secrets_app();
         app.busy = Some("Saving secret".into());

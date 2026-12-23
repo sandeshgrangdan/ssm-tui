@@ -148,6 +148,10 @@ pub struct App {
     pub delete_ps: (bool, UserInput),
     pub ps_tier: ParameterTier,
     pub ps_type: ParameterType,
+    /// The data type chosen in the add form, as a place in `DATA_TYPES`.
+    pub ps_data_type: usize,
+    /// The list of data types, while it is open: the highlighted one.
+    pub data_type_picker: Option<usize>,
     ssm_client: SsmClient,
     pub args: Args,
     pub show_help: bool,
@@ -200,6 +204,8 @@ impl App {
             delete_ps: (false, UserInput::new()),
             ps_tier: ParameterTier::Standard,
             ps_type: ParameterType::String,
+            ps_data_type: 0,
+            data_type_picker: None,
             input_mode: InputMode::Normal,
             ssm_client: SsmClient::None,
             service: args.service,

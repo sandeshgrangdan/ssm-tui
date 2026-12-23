@@ -1,10 +1,14 @@
-use crate::app::{input::user_input::InputMode, App};
+use crate::app::{
+    aws::parameter_store::{data_type_hint, DATA_TYPES},
+    input::user_input::InputMode,
+    App,
+};
 
 use aws_sdk_ssm::types::{ParameterTier, ParameterType};
 use ratatui::{
     prelude::*,
     style::{Color, Style},
-    widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
 use super::help::popup_area;
@@ -100,6 +104,19 @@ pub fn render(app: &mut App, f: &mut Frame) {
                             .fg(Color::LightBlue)
                             .bold(),
                     )
+                    .title(
+                        Line::from(format!(" Data type: **{} ", app.new_data_type()))
+                            .left_aligned()
+                            .fg(Color::LightGreen)
+                            .bold(),
+                    )
+                    .title_bottom(
+                        Line::from(
+                            " Ctrl-s: type   Ctrl-t: tier   Ctrl-d: data type   Enter: add   Esc: cancel ",
+                        )
+                        .right_aligned()
+                        .fg(Color::LightCyan),
+                    )
                     .title_alignment(Alignment::Left)
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
@@ -138,5 +155,55 @@ pub fn render(app: &mut App, f: &mut Frame) {
         InputMode::Editing => {}
     }
 
-    // f.render_widget(block, area);
+    if let Some(highlighted) = app.data_type_picker {
+        render_data_type_picker(highlighted, f);
+    }
+}
+
+/// The list of data types to pick from, over the add form.
+fn render_data_type_picker(highlighted: usize, f: &mut Frame) {
+    let items: Vec<ListItem> = DATA_TYPES
+        .iter()
+        .map(|data_type| {
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{data_type:<16}"),
+                    Style::default().fg(Color::LightGreen).bold(),
+                ),
+                Span::styled(data_type_hint(data_type), Style::default().fg(Color::Gray)),
+            ]))
+        })
+        .collect();
+
+    let screen = f.area();
+    let width = 54.min(screen.width);
+    let height = (DATA_TYPES.len() as u16 + 2).min(screen.height);
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    );
+    f.render_widget(ratatui::widgets::Clear, area);
+
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .title(" Data type ")
+                .title_style(Style::default().bold().fg(Color::LightGreen))
+                .title_bottom(
+                    Line::from(" ↑ ↓ or a letter: move   Enter: choose   Esc: back ")
+                        .right_aligned()
+                        .fg(Color::LightCyan),
+                )
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::LightRed)),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol(">");
+
+    let mut state = ListState::default();
+    state.select(Some(highlighted));
+    f.render_stateful_widget(list, area, &mut state);
 }

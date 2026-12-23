@@ -98,6 +98,8 @@ const PARAMETER_STORE: &[Section] = &[
             ("↓ ↑", "switch between name and description"),
             ("Ctrl-s", "change the type (String, SecureString...)"),
             ("Ctrl-t", "change the tier (Standard, Advanced...)"),
+            ("Ctrl-d", "pick the data type from a list"),
+            ("", "other than text or json: asks the value"),
             ("Enter", "add, then select the new parameter"),
             ("Esc", "cancel"),
             ("", "an existing name is never overwritten"),

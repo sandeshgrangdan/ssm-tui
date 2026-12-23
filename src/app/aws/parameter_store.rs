@@ -200,12 +200,68 @@ pub async fn get_ps_value(name: &str, client: &Client) -> Result<String, String>
         .unwrap_or_default())
 }
 
+/// The data types a new parameter can have. AWS checks the value against
+/// the data type when the parameter is saved. `text` is the default and
+/// means no check.
+pub const DATA_TYPES: &[&str] = &[
+    "text",
+    "json",
+    "jsonc",
+    "boolean",
+    "integer",
+    "float",
+    "url",
+    "email",
+    "hostname",
+    "ipv4-address",
+    "ipv6-address",
+    "binary",
+    "aws:ec2:image",
+    "aws:region",
+    "aws:account:id",
+];
+
+/// What a data type accepts, in a few words.
+pub fn data_type_hint(data_type: &str) -> &'static str {
+    match data_type {
+        "text" => "any text, not checked (default)",
+        "json" => "valid JSON",
+        "jsonc" => "JSON with comments",
+        "boolean" => "true or false",
+        "integer" => "a whole number",
+        "float" => "a number with decimals",
+        "url" => "a web address",
+        "email" => "an email address",
+        "hostname" => "a host name",
+        "ipv4-address" => "such as 10.0.0.1",
+        "ipv6-address" => "such as 2001:db8::1",
+        "binary" => "binary data",
+        "aws:ec2:image" => "an AMI id, such as ami-0abc...",
+        "aws:region" => "a region, such as us-east-1",
+        "aws:account:id" => "a 12-digit AWS account id",
+        _ => "",
+    }
+}
+
+/// Can a parameter of this data type start as `{}`, to be filled in later?
+/// Any other data type needs a real first value, or AWS refuses it.
+pub fn starts_empty(data_type: &str) -> bool {
+    matches!(data_type, "text" | "json" | "jsonc")
+}
+
+/// The data type to send to AWS: nothing for the default.
+pub fn data_type_to_send(data_type: Option<&str>) -> Option<&str> {
+    data_type.filter(|data_type| !data_type.is_empty() && *data_type != "text")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn put_parameter(
     parameter_name: &str,
     edited_value: String,
     ps_type: ParameterType,
     ps_tier: ParameterTier,
     description: Option<&str>,
+    data_type: Option<&str>,
     overwrite: bool,
     client: &Client,
 ) -> Result<(), String> {
@@ -217,6 +273,7 @@ pub async fn put_parameter(
         .r#type(ps_type)
         .tier(ps_tier)
         .set_description(description.map(str::to_string))
+        .set_data_type(data_type_to_send(data_type).map(str::to_string))
         .send()
         .await
         .map_err(|err| error_text(&err))?;
@@ -513,7 +570,20 @@ impl App {
             .await
             .map_err(|err| format!("Could not read `{ps_name}`. {err}"))?;
 
-        let edited_value = editor::edit_text(&ps_value, editor_extension(&ps_value))
+        // The data type stays as it is: it is sent again with the new value,
+        // so that AWS keeps checking the value against it.
+        let data_type = self
+            .parameter_stores
+            .ps_metadata
+            .iter()
+            .find(|param| param.name.as_deref() == Some(&ps_name))
+            .and_then(|param| param.data_type.clone());
+        let extension = match data_type.as_deref() {
+            Some("json") | Some("jsonc") => "json",
+            _ => editor_extension(&ps_value),
+        };
+
+        let edited_value = editor::edit_text(&ps_value, extension)
             .map_err(|err| format!("Could not open the editor. {err}"))?;
         let edited_value = edited_value.trim().to_string();
 
@@ -547,6 +617,7 @@ impl App {
             ps_type,
             ps_tier,
             None,
+            data_type.as_deref(),
             true,
             &client,
         )
@@ -626,10 +697,51 @@ impl App {
         }
     }
 
-    /// Stores the parameter typed in the add form, then shows the whole list
-    /// with the new parameter selected. On a problem the form stays open and
-    /// a message says why.
-    pub async fn add(&mut self) {
+    /// The data type chosen in the add form.
+    pub fn new_data_type(&self) -> &'static str {
+        DATA_TYPES[self.ps_data_type % DATA_TYPES.len()]
+    }
+
+    /// Opens the list of data types, on the one chosen now.
+    pub fn open_data_type_picker(&mut self) {
+        self.data_type_picker = Some(self.ps_data_type % DATA_TYPES.len());
+    }
+
+    /// Moves in the list of data types, going round at both ends.
+    pub fn move_data_type_picker(&mut self, delta: isize) {
+        if let Some(index) = self.data_type_picker {
+            let count = DATA_TYPES.len() as isize;
+            self.data_type_picker = Some((index as isize + delta).rem_euclid(count) as usize);
+        }
+    }
+
+    /// Jumps to the next data type that starts with `letter`, so that typing
+    /// `i` goes to integer, then ipv4-address, then ipv6-address.
+    pub fn jump_data_type_picker(&mut self, letter: char) {
+        let Some(index) = self.data_type_picker else {
+            return;
+        };
+        let letter = letter.to_ascii_lowercase();
+        let count = DATA_TYPES.len();
+        if let Some(found) = (1..=count)
+            .map(|step| (index + step) % count)
+            .find(|candidate| DATA_TYPES[*candidate].starts_with(letter))
+        {
+            self.data_type_picker = Some(found);
+        }
+    }
+
+    /// Takes the highlighted data type and closes the list.
+    pub fn choose_data_type(&mut self) {
+        if let Some(index) = self.data_type_picker.take() {
+            self.ps_data_type = index;
+        }
+    }
+
+    /// Stores the parameter typed in the add form, with `first_value` as its
+    /// value, then shows the whole list with the new parameter selected. On
+    /// a problem the form stays open and a message says why.
+    pub async fn add(&mut self, first_value: String) {
         let name = self.add_ps.1.input.trim().to_string();
         if name.is_empty() || name == "/" {
             self.set_error("Enter a parameter name.");
@@ -643,12 +755,14 @@ impl App {
         let description = (!description.is_empty()).then_some(description);
 
         // `overwrite` is off: adding must never replace an existing parameter.
+        let data_type = self.new_data_type();
         if let Err(err) = aws::parameter_store::put_parameter(
             &name,
-            String::from("{}"),
+            first_value.clone(),
             self.ps_type.clone(),
             self.ps_tier.clone(),
             description.as_deref(),
+            Some(data_type),
             false,
             &client,
         )
@@ -681,7 +795,7 @@ impl App {
             None => ParameterStoreMetadata {
                 name: Some(name.clone()),
                 arn: None,
-                value: Some(String::from("{}")),
+                value: Some(first_value),
                 store_type: Some(self.ps_type.clone()),
                 version: 1,
                 last_modified_date: None,
@@ -694,6 +808,7 @@ impl App {
                 .name(&name)
                 .r#type(self.ps_type.clone())
                 .tier(self.ps_tier.clone())
+                .data_type(data_type)
                 .version(1)
                 .set_description(description)
                 .last_modified_date(DateTime::from(SystemTime::now()))
@@ -739,7 +854,13 @@ impl App {
         self.add_ps.1.submit_message();
         self.add_ps_desc.1.submit_message();
         self.input_mode = InputMode::Normal;
-        self.set_info(format!("Added `{name}`."));
+        // The next parameter starts with the default data type again.
+        self.ps_data_type = 0;
+        self.set_info(if data_type == "text" {
+            format!("Added `{name}`.")
+        } else {
+            format!("Added `{name}` with the data type {data_type}.")
+        });
     }
 
     /// Deletes the parameter typed in the delete popup. Returns false when
@@ -784,6 +905,76 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_the_default_data_type_and_is_not_sent() {
+        assert_eq!(DATA_TYPES[0], "text");
+        assert_eq!(data_type_to_send(Some("text")), None);
+        assert_eq!(data_type_to_send(None), None);
+        assert_eq!(data_type_to_send(Some("")), None);
+        assert_eq!(data_type_to_send(Some("json")), Some("json"));
+        assert_eq!(
+            data_type_to_send(Some("aws:ec2:image")),
+            Some("aws:ec2:image")
+        );
+    }
+
+    #[test]
+    fn only_text_and_json_can_start_as_an_empty_object() {
+        assert!(starts_empty("text"));
+        assert!(starts_empty("json"));
+        assert!(starts_empty("jsonc"));
+        assert!(!starts_empty("integer"));
+        assert!(!starts_empty("aws:ec2:image"));
+    }
+
+    #[test]
+    fn every_data_type_has_a_hint() {
+        for data_type in DATA_TYPES {
+            assert!(!data_type_hint(data_type).is_empty(), "{data_type}");
+        }
+    }
+
+    #[test]
+    fn a_data_type_is_picked_from_the_list() {
+        let mut app = App::new(crate::app::Args::default());
+        assert_eq!(app.new_data_type(), "text");
+
+        app.open_data_type_picker();
+        assert_eq!(app.data_type_picker, Some(0));
+        app.move_data_type_picker(1);
+        app.move_data_type_picker(1);
+        // Nothing changes until it is chosen.
+        assert_eq!(app.new_data_type(), "text");
+        app.choose_data_type();
+        assert_eq!(app.new_data_type(), "jsonc");
+        assert_eq!(app.data_type_picker, None);
+
+        // The list opens on the chosen one and goes round at the ends.
+        app.open_data_type_picker();
+        assert_eq!(app.data_type_picker, Some(2));
+        app.move_data_type_picker(-3);
+        assert_eq!(app.data_type_picker, Some(DATA_TYPES.len() - 1));
+        app.move_data_type_picker(1);
+        assert_eq!(app.data_type_picker, Some(0));
+    }
+
+    #[test]
+    fn typing_a_letter_jumps_to_the_data_types_that_start_with_it() {
+        let mut app = App::new(crate::app::Args::default());
+        app.open_data_type_picker();
+        let mut seen = vec![];
+        for _ in 0..4 {
+            app.jump_data_type_picker('I');
+            seen.push(DATA_TYPES[app.data_type_picker.unwrap()]);
+        }
+        assert_eq!(seen, ["integer", "ipv4-address", "ipv6-address", "integer"]);
+
+        // A letter that starts nothing leaves the list where it is.
+        app.jump_data_type_picker('z');
+        assert_eq!(DATA_TYPES[app.data_type_picker.unwrap()], "integer");
+    }
+
     use crate::app::Args;
 
     #[test]

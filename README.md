@@ -198,7 +198,7 @@ Start with `ssm-tui --no-mouse` if you prefer the mouse off from the beginning.
 | Key | What it does |
 | --- | --- |
 | `e` / `Enter` | Edit the selected parameter in your editor |
-| `a` | Add a parameter. `Up` `Down` switch between name and description, `Ctrl-s` changes the type, `Ctrl-t` changes the tier, `Enter` adds it |
+| `a` | Add a parameter. `Up` `Down` switch between name and description, `Ctrl-s` changes the type, `Ctrl-t` changes the tier, `Ctrl-d` opens the list of data types, `Enter` adds it |
 | `Ctrl-d` | Delete the selected parameter. Type its name and press `Enter` to confirm |
 | `Esc` | Close a form without doing anything |
 
@@ -207,6 +207,10 @@ Good to know:
 - **Editing picks the file type for you.** A value that starts with `{` and ends with `}` opens as a `.json` file. Anything else opens as a `.env` file. Your editor then uses the right syntax highlighting.
 - **Nothing is saved unless you change the value.** Close the editor without changes and the parameter is left alone.
 - **After adding,** the filter is cleared, the whole list is shown and the cursor is on the new parameter.
+- **Data type.** A new parameter has the data type `text` unless you change it. `Ctrl-d` in the add form opens a list of the data types with a short note on each; move with `Up` `Down`, or type a letter to jump (`i` goes to `integer`, then the `ip` ones), and press `Enter` to choose. AWS checks the value against the data type every time the parameter is saved, and refuses a value that does not fit. The choices are `text` (no check), `json`, `jsonc`, `boolean`, `integer`, `float`, `url`, `email`, `hostname`, `ipv4-address`, `ipv6-address`, `binary`, `aws:ec2:image`, `aws:region` and `aws:account:id`.
+  - With `text`, `json` or `jsonc` the parameter is added as `{}` and you fill it in with `e`.
+  - With any other data type, your editor opens first to ask for the value, because AWS would refuse `{}`. Leave it empty and nothing is added.
+  - The data type of an existing parameter is not changed by ssm-tui. When you edit a value, the same data type is sent again, so AWS keeps checking it. A `json` or `jsonc` parameter always opens as a `.json` file.
 - **Adding never overwrites.** If the name already exists you get a message and the existing parameter is kept.
 - **The filter looks at names and values,** so you can search for a setting inside a parameter.
 
