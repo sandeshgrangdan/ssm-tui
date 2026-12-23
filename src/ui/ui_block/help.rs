@@ -74,7 +74,7 @@ const FILTER: Section = (
 const GOOD_TO_KNOW: Section = (
     "[ Good to know ]",
     &[
-        ("Spinner", "bottom-right while something is loading"),
+        ("Loading", "a box top-right, the keys keep working"),
         ("Messages", "top-right, gone after a few seconds"),
         ("Errors", "shown as a message, the TUI stays open"),
         ("Editor", "from $EDITOR, vim when it is not set"),

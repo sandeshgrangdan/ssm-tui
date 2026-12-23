@@ -62,10 +62,21 @@ pub struct Status {
 }
 
 impl Status {
-    /// Errors stay longer than confirmations, so there is time to read them.
+    /// How long the message stays. Errors stay longer than confirmations,
+    /// and long texts longer still, so there is time to read them.
+    pub fn lifetime(&self) -> Duration {
+        let base = if self.is_error { 8 } else { 4 };
+        let reading = (self.text.chars().count() / 60) as u64;
+        Duration::from_secs((base + reading).min(20))
+    }
+
+    /// The time left before the message goes away.
+    pub fn remaining(&self) -> Duration {
+        self.lifetime().saturating_sub(self.created.elapsed())
+    }
+
     pub fn expired(&self) -> bool {
-        let lifetime = if self.is_error { 8 } else { 4 };
-        self.created.elapsed() > Duration::from_secs(lifetime)
+        self.remaining().is_zero()
     }
 }
 
@@ -85,6 +96,19 @@ pub struct Loading {
     /// Say "Reloaded ..." when done (a reload the user asked for).
     pub announce: bool,
     slot: Arc<Mutex<Option<Loaded>>>,
+}
+
+#[cfg(test)]
+impl Loading {
+    /// A reload that never finishes, to draw the screen while one is running.
+    pub fn pending(service: Service) -> Self {
+        Self {
+            service,
+            started: Instant::now(),
+            announce: false,
+            slot: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -874,6 +898,29 @@ mod tests {
         assert_eq!(app.copy_scroll, 4);
         app.open_copy_view();
         assert_eq!(app.copy_scroll, 0);
+    }
+
+    #[test]
+    fn messages_stay_longer_when_they_are_errors_or_long() {
+        let status = |text: &str, is_error: bool| Status {
+            text: text.to_string(),
+            is_error,
+            created: Instant::now(),
+        };
+        assert_eq!(status("Saved.", false).lifetime(), Duration::from_secs(4));
+        assert_eq!(status("Denied.", true).lifetime(), Duration::from_secs(8));
+        assert_eq!(
+            status(&"x".repeat(180), true).lifetime(),
+            Duration::from_secs(11)
+        );
+        assert_eq!(
+            status(&"x".repeat(5000), true).lifetime(),
+            Duration::from_secs(20)
+        );
+
+        let fresh = status("Saved.", false);
+        assert!(!fresh.expired());
+        assert!(fresh.remaining() > Duration::from_secs(3));
     }
 
     #[test]

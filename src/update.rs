@@ -339,7 +339,6 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
                     app.add_ps_desc.0 = false;
                 }
                 KeyCode::Esc => {
-                    app.ps_data_type = 0;
                     app.add_ps.0 = false;
                     app.add_ps_desc.0 = false;
                     app.input_mode = InputMode::Normal;

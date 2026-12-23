@@ -20,7 +20,12 @@ pub fn render_metadata(app: &mut App, f: &mut Frame, layout: Rect) {
 
     let none = || String::from("None");
 
-    let mut name = String::from("No data found");
+    // An empty list that is still loading is not "no data".
+    let mut name = String::from(if app.is_loading(crate::app::Service::SecretsManager) {
+        "Loading…"
+    } else {
+        "No data found"
+    });
     let mut description = none();
     let mut encryption_key = none();
     let mut rotation = none();

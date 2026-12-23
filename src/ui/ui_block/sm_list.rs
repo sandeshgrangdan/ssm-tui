@@ -1,4 +1,5 @@
-use crate::app::{App, SelectedTab};
+use super::status::{reloading_title, render_list_loading};
+use crate::app::{App, SelectedTab, Service};
 use ratatui::{
     prelude::*,
     style::Style,
@@ -38,9 +39,14 @@ pub fn render_sm_list(app: &mut App, f: &mut Frame, layout: Rect) {
         .block(
             Block::default()
                 .title(format!(
-                    " Secrets ({}) - [{}] ",
+                    " Secrets ({}) - [{}] {}",
                     app.secrets.list_title,
-                    app.secrets.display_items.len()
+                    app.secrets.display_items.len(),
+                    reloading_title(
+                        app,
+                        Service::SecretsManager,
+                        app.secrets.display_items.is_empty()
+                    )
                 ))
                 .borders(Borders::ALL)
                 .border_style(border_style)
@@ -55,4 +61,8 @@ pub fn render_sm_list(app: &mut App, f: &mut Frame, layout: Rect) {
         .repeat_highlight_symbol(true);
 
     f.render_stateful_widget(list, layout, &mut app.secrets.state);
+
+    if app.secrets.display_items.is_empty() {
+        render_list_loading(app, f, layout, Service::SecretsManager);
+    }
 }

@@ -380,6 +380,106 @@ mod tests {
     }
 
     #[test]
+    fn messages_have_room_around_the_text_and_show_the_time_left() {
+        let mut app = secrets_app();
+        app.set_info("Saved `prod/app/db`.");
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+        let top = rows.iter().position(|row| row.contains("✓ Done")).unwrap();
+        // An empty row, the text, an empty row, then the bar with the seconds.
+        assert!(!rows[top + 1].contains("Saved"));
+        assert!(rows[top + 2].contains("Saved `prod/app/db`."));
+        assert!(rows[top + 4].contains("━━━━"));
+        assert!(rows[top + 4].contains(" 4s "));
+
+        app.set_error("AccessDeniedException: not allowed");
+        assert!(screen(&mut app).contains(" 8s "));
+    }
+
+    #[test]
+    fn background_loading_shows_top_right_and_below_a_message() {
+        let mut app = secrets_app();
+        app.loading
+            .push(crate::app::Loading::pending(Service::ParameterStore));
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+        let row = rows
+            .iter()
+            .position(|row| row.contains("Loading parameters…"))
+            .unwrap();
+        // In the top rows, on the right half.
+        assert_eq!(row, 3);
+        assert!(rows[1].contains("Working"));
+        assert!(rows[row].find("Loading").unwrap() > 60);
+        assert!(rows[5].contains("you can keep using the keys"));
+
+        // With a message showing, the loading box sits under it.
+        app.set_info("Saved.");
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(rows[1].contains("✓ Done"));
+        assert!(rows[3].contains("Saved."));
+        assert!(rows[6].contains("Working"));
+        assert!(rows[8].contains("Loading parameters…"));
+    }
+
+    #[test]
+    fn an_empty_list_that_is_loading_says_so_in_the_list_and_the_header() {
+        let mut app = App::new(Args::default());
+        app.loading
+            .push(crate::app::Loading::pending(Service::ParameterStore));
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+        let row = rows
+            .iter()
+            .position(|row| row.contains("Loading parameters…") && row.starts_with('│'))
+            .unwrap();
+        // In the list panel on the left, well inside it.
+        assert!(rows[row].find("Loading").unwrap() < 36);
+        assert!(rows[row + 2].contains("Reading the list from AWS."));
+        assert!(text.contains("PS (All) - [0]"));
+        assert!(text.contains(" loading…"));
+        assert!(!text.contains("reloading…"));
+        assert!(text.contains("Name:        Loading…"));
+        assert!(!text.contains("No data found"));
+
+        // Nothing loading and nothing there: it says so.
+        app.loading.clear();
+        let text = screen(&mut app);
+        assert!(text.contains("No data found"));
+        assert!(!text.contains("Reading the list from AWS."));
+    }
+
+    #[test]
+    fn a_list_that_reloads_keeps_its_items_and_says_so_in_its_title() {
+        let mut app = secrets_app();
+        app.loading
+            .push(crate::app::Loading::pending(Service::SecretsManager));
+        let text = screen(&mut app);
+        assert!(text.contains("Secrets (All) - [2]"));
+        assert!(text.contains("reloading…"));
+        assert!(text.contains("prod/app/token"));
+        assert!(!text.contains("Reading the list from AWS."));
+    }
+
+    #[test]
+    fn a_waiting_action_is_announced_in_the_middle_of_the_screen() {
+        let mut app = secrets_app();
+        app.busy = Some("Saving secret".into());
+        let text = screen(&mut app);
+        let rows: Vec<&str> = text.lines().collect();
+        let row = rows
+            .iter()
+            .position(|row| row.contains("Saving secret…"))
+            .unwrap();
+        assert!(rows[row - 2].contains("Please wait"));
+        // Near the middle of a 40-row screen, not in a corner.
+        assert!((15..25).contains(&row));
+        let column = rows[row].chars().position(|c| c == '⠿').unwrap();
+        assert!((40..70).contains(&column));
+    }
+
+    #[test]
     fn loader_shows_what_is_in_progress() {
         let mut app = secrets_app();
         app.busy = Some("Saving secret".into());

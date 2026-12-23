@@ -31,9 +31,15 @@ pub fn render(app: &mut App, f: &mut Frame) {
         app.add_ps_desc.1.input.clone().into(),
     ])];
 
-    let vertical = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]);
+    // The name, the settings on their own rows so that long ones are never
+    // cut off, then the description.
+    let vertical = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(2),
+        Constraint::Min(1),
+    ]);
 
-    let [name_area, desc_area] = vertical.areas(area);
+    let [name_area, settings_area, desc_area] = vertical.areas(area);
 
     let selected_color = Color::LightRed;
     let normal_color = Color::Gray;
@@ -92,24 +98,6 @@ pub fn render(app: &mut App, f: &mut Frame) {
                             .left_aligned()
                             .fg(get_desc_color),
                     )
-                    .title(
-                        Line::from(format!(" Type: **{} ", get_ps_type))
-                            .left_aligned()
-                            .fg(Color::LightMagenta)
-                            .bold(),
-                    )
-                    .title(
-                        Line::from(format!(" Tier: **{} ", get_ps_tier))
-                            .left_aligned()
-                            .fg(Color::LightBlue)
-                            .bold(),
-                    )
-                    .title(
-                        Line::from(format!(" Data type: **{} ", app.new_data_type()))
-                            .left_aligned()
-                            .fg(Color::LightGreen)
-                            .bold(),
-                    )
                     .title_bottom(
                         Line::from(
                             " Ctrl-s: type   Ctrl-t: tier   Ctrl-d: data type   Enter: add   Esc: cancel ",
@@ -125,6 +113,26 @@ pub fn render(app: &mut App, f: &mut Frame) {
             )
             .alignment(Alignment::Left),
         desc_area,
+    );
+
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled(
+                    format!("  Type: **{get_ps_type}"),
+                    Style::default().fg(Color::LightMagenta).bold(),
+                ),
+                Span::styled(
+                    format!("   Tier: **{get_ps_tier}"),
+                    Style::default().fg(Color::LightBlue).bold(),
+                ),
+            ]),
+            Line::from(Span::styled(
+                format!("  Data type: **{}", app.new_data_type()),
+                Style::default().fg(Color::LightGreen).bold(),
+            )),
+        ]),
+        settings_area,
     );
 
     match app.input_mode {

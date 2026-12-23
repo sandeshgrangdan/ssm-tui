@@ -18,7 +18,12 @@ pub fn render_metadata(app: &mut App, f: &mut Frame, layout: Rect) {
     let mut ps_desc = "None";
     let mut modified_user = "None";
     let mut formatted_date = String::from("None");
-    let mut ps_name: &str = "No data found";
+    // An empty list that is still loading is not "no data".
+    let mut ps_name: &str = if app.is_loading(crate::app::Service::ParameterStore) {
+        "Loading…"
+    } else {
+        "No data found"
+    };
 
     match app.get_selected_ps_data() {
         SelectedPsMetadata::Data(ps_metadata, _, name) => {

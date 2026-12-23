@@ -37,8 +37,30 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// A toast in the top-right corner for the result of the last action. It is
-/// drawn on top of everything and goes away on its own.
+/// The widest a message box gets.
+const TOAST_WIDTH: u16 = 66;
+
+/// Where the message box goes and its text broken into lines.
+fn toast_place(text: &str, area: Rect) -> (Rect, Vec<String>) {
+    let width = TOAST_WIDTH.min(area.width.saturating_sub(2));
+    // Two border columns and two columns of padding on each side.
+    let mut lines = wrap_text(text, width.saturating_sub(6) as usize);
+    lines.truncate(12);
+    // The text with an empty row above and below it, inside the border.
+    let height = (lines.len() as u16 + 4).min(area.height);
+
+    let toast = Rect::new(
+        area.x + area.width.saturating_sub(width + 1),
+        area.y + 1.min(area.height.saturating_sub(height)),
+        width,
+        height,
+    );
+    (toast, lines)
+}
+
+/// A message box in the top-right corner for the result of the last action.
+/// It is drawn on top of everything and goes away on its own; the bar at the
+/// bottom shows how much time is left.
 pub fn render_toast(app: &App, f: &mut Frame) {
     let Some(status) = &app.status else {
         return;
@@ -51,18 +73,14 @@ pub fn render_toast(app: &App, f: &mut Frame) {
         (" ✓ Done ", Color::LightGreen)
     };
 
-    let width = 60.min(area.width.saturating_sub(2));
-    // Two border columns and one column of padding on each side.
-    let mut lines = wrap_text(&status.text, width.saturating_sub(4) as usize);
-    lines.truncate(10);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    let (toast, lines) = toast_place(&status.text, area);
+    let width = toast.width;
 
-    let toast = Rect::new(
-        area.x + area.width.saturating_sub(width + 1),
-        area.y + 1.min(area.height.saturating_sub(height)),
-        width,
-        height,
-    );
+    // The time left, as a bar that gets shorter and a number of seconds.
+    let seconds = format!(" {}s ", status.remaining().as_secs() + 1);
+    let room = width.saturating_sub(4 + seconds.chars().count() as u16) as usize;
+    let left = status.remaining().as_secs_f32() / status.lifetime().as_secs_f32();
+    let filled = ((room as f32 * left).ceil() as usize).min(room);
 
     f.render_widget(Clear, toast);
     f.render_widget(
@@ -71,20 +89,144 @@ pub fn render_toast(app: &App, f: &mut Frame) {
             .block(
                 Block::default()
                     .title(title)
-                    .title_style(Style::default().fg(color).bold())
+                    // A filled label is easier to notice than coloured text.
+                    .title_style(Style::default().fg(Color::Black).bg(color).bold())
+                    .title_bottom(
+                        Line::from(vec![
+                            Span::styled("━".repeat(filled), Style::default().fg(color)),
+                            Span::styled(
+                                "─".repeat(room - filled),
+                                Style::default().fg(Color::DarkGray),
+                            ),
+                            Span::styled(seconds, Style::default().fg(color)),
+                        ])
+                        .right_aligned(),
+                    )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(color))
-                    .padding(Padding::horizontal(1)),
+                    .padding(Padding::new(2, 2, 1, 1)),
             ),
         toast,
     );
 }
 
-/// A small box in the bottom-right corner with a spinner, while a list is
-/// loading or an action is waiting for AWS.
+/// When the list of `service` is loading, the spinner frame and the seconds
+/// it has taken so far.
+pub fn loading_state(app: &App, service: Service) -> Option<(&'static str, u64)> {
+    app.loading
+        .iter()
+        .find(|load| load.service == service)
+        .map(|load| {
+            (
+                spinner_frame(load.started),
+                load.started.elapsed().as_secs(),
+            )
+        })
+}
+
+/// What to add to the title of a list while it is loading: "loading" for
+/// the first time (`is_empty`), "reloading" when it already has items.
+pub fn reloading_title(app: &App, service: Service, is_empty: bool) -> String {
+    match loading_state(app, service) {
+        Some((spinner, _)) if is_empty => format!("{spinner} loading… "),
+        Some((spinner, _)) => format!("{spinner} reloading… "),
+        None => String::new(),
+    }
+}
+
+/// Fills an empty list panel with a notice that the list is loading, so that
+/// an empty panel is never mistaken for "nothing found".
+pub fn render_list_loading(app: &App, f: &mut Frame, list_area: Rect, service: Service) {
+    let Some((spinner, seconds)) = loading_state(app, service) else {
+        return;
+    };
+    let what = match service {
+        Service::ParameterStore => "parameters",
+        Service::SecretsManager => "secrets",
+    };
+
+    let yellow = Style::default().fg(Color::Yellow).bold();
+    let gray = Style::default().fg(Color::Gray);
+    let mut lines = vec![
+        Line::from(Span::styled(format!("{spinner}  Loading {what}…"), yellow)),
+        Line::from(""),
+        Line::from(Span::styled("Reading the list from AWS.", gray)),
+    ];
+    if seconds >= 2 {
+        lines.push(Line::from(Span::styled(
+            format!("{seconds} seconds so far."),
+            gray,
+        )));
+        lines.push(Line::from(Span::styled("A long list takes a while.", gray)));
+    }
+
+    // Inside the border of the list, a third of the way down.
+    let inner = Rect::new(
+        list_area.x + 1,
+        list_area.y + 1,
+        list_area.width.saturating_sub(2),
+        list_area.height.saturating_sub(2),
+    );
+    let height = (lines.len() as u16).min(inner.height);
+    let notice = Rect::new(
+        inner.x,
+        inner.y + (inner.height - height) / 3,
+        inner.width,
+        height,
+    );
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), notice);
+}
+
+/// How long something has been going on, once it is worth saying.
+fn elapsed_text(seconds: u64) -> String {
+    if seconds < 2 {
+        String::new()
+    } else {
+        format!("   {seconds}s")
+    }
+}
+
+/// Shows what is in progress.
+///
+/// A list that loads in the background gets a box in the top-right corner,
+/// where the messages also appear, with a spinner and the time it has
+/// taken; the keys keep working. It moves down when a message is showing.
+/// An action that waits for AWS gets a box in the middle of the screen,
+/// because nothing else can be done until it is over.
 pub fn render_loader(app: &App, f: &mut Frame) {
-    let mut lines: Vec<String> = app
+    let area = f.area();
+    let yellow = Style::default().fg(Color::Yellow);
+
+    if let Some(busy) = &app.busy {
+        let text = format!("⠿  {busy}…");
+        let width = (text.chars().count() as u16 + 12).max(40).min(area.width);
+        let height = 5.min(area.height);
+        let waiting = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        f.render_widget(Clear, waiting);
+        f.render_widget(
+            Paragraph::new(text)
+                .alignment(Alignment::Center)
+                .style(yellow.bold())
+                .block(
+                    Block::default()
+                        .title(" Please wait ")
+                        .title_style(Style::default().fg(Color::Black).bg(Color::Yellow).bold())
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .border_style(yellow)
+                        .padding(Padding::vertical(1)),
+                ),
+            waiting,
+        );
+    }
+
+    let lines: Vec<String> = app
         .loading
         .iter()
         .map(|load| {
@@ -92,23 +234,31 @@ pub fn render_loader(app: &App, f: &mut Frame) {
                 Service::ParameterStore => "Loading parameters",
                 Service::SecretsManager => "Loading secrets",
             };
-            format!("{} {what}…", spinner_frame(load.started))
+            format!(
+                "{}  {what}…{}",
+                spinner_frame(load.started),
+                elapsed_text(load.started.elapsed().as_secs())
+            )
         })
         .collect();
-    if let Some(busy) = &app.busy {
-        lines.push(format!("⠿ {busy}…"));
-    }
     if lines.is_empty() {
         return;
     }
 
-    let area = f.area();
-    let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u16;
-    let width = (longest + 4).min(area.width);
-    let height = (lines.len() as u16 + 2).min(area.height);
+    // The same size and place as a message, so the eye finds it.
+    let width = TOAST_WIDTH.min(area.width.saturating_sub(2));
+    let height = (lines.len() as u16 + 4).min(area.height);
+    let below_message = app
+        .status
+        .as_ref()
+        .map(|status| {
+            let (toast, _) = toast_place(&status.text, area);
+            toast.y + toast.height
+        })
+        .unwrap_or(area.y + 1);
     let loader = Rect::new(
         area.x + area.width.saturating_sub(width + 1),
-        area.y + area.height.saturating_sub(height),
+        below_message.min(area.y + area.height.saturating_sub(height)),
         width,
         height,
     );
@@ -116,13 +266,20 @@ pub fn render_loader(app: &App, f: &mut Frame) {
     f.render_widget(Clear, loader);
     f.render_widget(
         Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
-            .style(Style::default().fg(Color::Yellow).bold())
+            .style(yellow.bold())
             .block(
                 Block::default()
+                    .title(" ⟳ Working ")
+                    .title_style(Style::default().fg(Color::Black).bg(Color::Yellow).bold())
+                    .title_bottom(
+                        Line::from(" you can keep using the keys ")
+                            .right_aligned()
+                            .fg(Color::DarkGray),
+                    )
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Color::Yellow))
-                    .padding(Padding::horizontal(1)),
+                    .border_style(yellow)
+                    .padding(Padding::new(2, 2, 1, 1)),
             ),
         loader,
     );
@@ -147,6 +304,13 @@ mod tests {
             wrap_text("arn:aws:iam::123456789012:user/me denied", 10),
             vec!["arn:aws:ia", "m::1234567", "89012:user", "/me denied"]
         );
+    }
+
+    #[test]
+    fn elapsed_time_is_shown_once_it_is_worth_saying() {
+        assert_eq!(elapsed_text(0), "");
+        assert_eq!(elapsed_text(1), "");
+        assert_eq!(elapsed_text(7), "   7s");
     }
 
     #[test]

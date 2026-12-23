@@ -87,8 +87,10 @@ Options:
 - **Top left:** details of the selected item (type, description, dates...).
 - **Top right:** the main keys, the service on screen, and your profile and region.
 - **Left panel:** the list. **Right panel:** the value of the selected item.
-- **Bottom-right corner:** a spinner while something is loading.
-- **Top-right corner:** short messages, such as "Saved" or an error from AWS. They go away after a few seconds.
+- **In the list, loading:** while a list loads for the first time, the list panel says "Loading parameters…" (or secrets) instead of staying empty. During a reload the list keeps its items and its title says "reloading…".
+- **Top-right corner, loading:** a yellow "Working" box with a spinner and the time taken while a list loads in the background. The keys keep working.
+- **Middle of the screen:** a "Please wait" box while an action, such as saving, waits for AWS.
+- **Top-right corner, messages:** messages, such as "Saved" (green) or an error from AWS (red). The bar at the bottom of the box shows how long it stays: 4 seconds, 8 for an error, longer for a long text.
 
 ## Keys
 

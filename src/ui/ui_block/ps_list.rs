@@ -1,4 +1,5 @@
-use crate::app::{App, SelectedTab};
+use super::status::{reloading_title, render_list_loading};
+use crate::app::{App, SelectedTab, Service};
 use ratatui::{
     prelude::*,
     style::Style,
@@ -15,9 +16,14 @@ pub fn render_ps_list(app: &mut App, f: &mut Frame, layout: Rect) {
         .block(
             Block::default()
                 .title(format!(
-                    " PS ({}) - [{}] ",
+                    " PS ({}) - [{}] {}",
                     app.parameter_stores.list_title,
-                    app.parameter_stores.display_items.len()
+                    app.parameter_stores.display_items.len(),
+                    reloading_title(
+                        app,
+                        Service::ParameterStore,
+                        app.parameter_stores.display_items.is_empty()
+                    )
                 ))
                 // .title_alignment(Alignment::Center)
                 .borders(Borders::ALL)
@@ -33,4 +39,8 @@ pub fn render_ps_list(app: &mut App, f: &mut Frame, layout: Rect) {
         .repeat_highlight_symbol(true);
 
     f.render_stateful_widget(list, layout, &mut app.parameter_stores.state);
+
+    if app.parameter_stores.display_items.is_empty() {
+        render_list_loading(app, f, layout, Service::ParameterStore);
+    }
 }
