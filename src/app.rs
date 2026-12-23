@@ -119,6 +119,27 @@ pub fn spinner_frame(started: Instant) -> &'static str {
     SPINNER[(started.elapsed().as_millis() / 80) as usize % SPINNER.len()]
 }
 
+/// Whether a name typed for a new parameter or secret can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameCheck {
+    /// Nothing typed yet.
+    Empty,
+    /// It can't be used; the text says why.
+    Taken(String),
+    Free,
+}
+
+impl NameCheck {
+    /// The reason the name can't be used, if it can't.
+    pub fn problem(&self, what: &str) -> Option<String> {
+        match self {
+            NameCheck::Empty => Some(format!("Enter a {what} name.")),
+            NameCheck::Taken(reason) => Some(reason.clone()),
+            NameCheck::Free => None,
+        }
+    }
+}
+
 /// Where the two main panels were drawn last, for mouse events.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PanelAreas {
@@ -502,6 +523,18 @@ impl App {
         match self.service {
             Service::ParameterStore => self.parameter_stores.items.iter().any(|item| item == name),
             Service::SecretsManager => self.secrets.entry(name).is_some(),
+        }
+    }
+
+    /// Checks a name typed for something new against the list on screen.
+    pub fn check_new_name(&self, name: &str) -> NameCheck {
+        let name = name.trim();
+        if name.is_empty() || name == "/" {
+            NameCheck::Empty
+        } else if self.name_exists(name) {
+            NameCheck::Taken(format!("`{name}` already exists. Choose another name."))
+        } else {
+            NameCheck::Free
         }
     }
 
@@ -1011,6 +1044,30 @@ mod tests {
             .duplicate_problem()
             .unwrap()
             .contains("same as the original"));
+    }
+
+    #[test]
+    fn a_new_name_is_checked_against_the_list() {
+        let mut app = App::new(Args::default());
+        app.parameter_stores.items = vec!["/qa/my-app".into()];
+
+        assert_eq!(app.check_new_name("/"), NameCheck::Empty);
+        assert_eq!(app.check_new_name("  "), NameCheck::Empty);
+        assert_eq!(app.check_new_name("/qa/new"), NameCheck::Free);
+        assert_eq!(
+            app.check_new_name(" /qa/my-app "),
+            NameCheck::Taken("`/qa/my-app` already exists. Choose another name.".into())
+        );
+
+        assert_eq!(
+            NameCheck::Empty.problem("parameter").as_deref(),
+            Some("Enter a parameter name.")
+        );
+        assert_eq!(NameCheck::Free.problem("parameter"), None);
+
+        // Each service has its own names.
+        app.service = Service::SecretsManager;
+        assert_eq!(app.check_new_name("/qa/my-app"), NameCheck::Free);
     }
 
     #[test]

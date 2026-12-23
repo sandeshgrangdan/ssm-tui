@@ -381,6 +381,16 @@ impl App {
         let Some(form) = self.secrets.form.clone() else {
             return true;
         };
+        let name = form.name.input.trim().to_string();
+        // The name of a new secret comes first: an empty name or one that
+        // already exists is refused before anything else, and before AWS is
+        // asked.
+        if form.mode == FormMode::Create {
+            if let Some(problem) = self.check_new_name(&name).problem("secret") {
+                self.set_error(problem);
+                return false;
+            }
+        }
         let value = match form.value() {
             Ok(value) => value,
             Err(err) => {
@@ -388,7 +398,6 @@ impl App {
                 return false;
             }
         };
-        let name = form.name.input.trim().to_string();
         let description = form.description.input.trim().to_string();
 
         let Some(client) = self.secrets_client() else {
@@ -397,10 +406,6 @@ impl App {
 
         match form.mode {
             FormMode::Create => {
-                if name.is_empty() {
-                    self.set_error("Enter a secret name.");
-                    return false;
-                }
                 if let Err(err) = create_secret(&client, &name, &description, &value).await {
                     self.set_error(format!("Could not store the secret. {err}"));
                     return false;

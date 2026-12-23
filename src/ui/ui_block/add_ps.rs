@@ -21,9 +21,15 @@ pub fn render(app: &mut App, f: &mut Frame) {
     f.render_widget(ratatui::widgets::Clear, area);
     let first_text_color = Style::default().fg(Color::White);
 
+    // The name is checked on every key: green when it is free, red when a
+    // parameter with that name already exists.
+    let name_check = app.check_new_name(&app.add_ps.1.input);
     let name = vec![Line::from(vec![
         Span::styled("> ", first_text_color),
-        app.add_ps.1.input.clone().into(),
+        Span::styled(
+            app.add_ps.1.input.clone(),
+            Style::default().fg(super::status::name_color(&name_check)),
+        ),
     ])];
 
     let desc = vec![Line::from(vec![
@@ -87,6 +93,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
             .alignment(Alignment::Left),
         name_area,
     );
+    super::status::render_name_check(&name_check, f, name_area);
 
     f.render_widget(
         Paragraph::new(desc)

@@ -359,6 +359,67 @@ mod tests {
         assert!(text.contains("Press v to show it"));
     }
 
+    /// The screen as text, and the colour of the first cell that shows
+    /// `symbol`.
+    fn screen_and_color(app: &mut App, symbol: &str) -> (String, Option<Color>) {
+        let mut terminal = Terminal::new(TestBackend::new(130, 40)).unwrap();
+        terminal.draw(|f| render(app, f)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        let color = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == symbol)
+            .map(|cell| cell.fg);
+        (text, color)
+    }
+
+    #[test]
+    fn add_parameter_form_checks_the_name_while_typing() {
+        let mut app = App::new(Args::default());
+        app.parameter_stores.items = vec!["/qa/my-app".into()];
+        app.add_ps.0 = true;
+
+        // Nothing typed: no verdict yet.
+        app.add_ps.1 = crate::app::input::user_input::UserInput::with_text("/");
+        let (text, _) = screen_and_color(&mut app, "✓");
+        assert!(!text.contains("This name is free."));
+        assert!(!text.contains("already exists"));
+
+        app.add_ps.1 = crate::app::input::user_input::UserInput::with_text("/qa/new");
+        let (text, color) = screen_and_color(&mut app, "✓");
+        assert!(text.contains("✓ This name is free."));
+        assert_eq!(color, Some(Color::LightGreen));
+
+        app.add_ps.1 = crate::app::input::user_input::UserInput::with_text("/qa/my-app");
+        let (text, color) = screen_and_color(&mut app, "✗");
+        assert!(text.contains("✗ `/qa/my-app` already exists. Choose another name."));
+        assert_eq!(color, Some(Color::LightRed));
+    }
+
+    #[test]
+    fn new_secret_form_checks_the_name_but_the_edit_form_does_not() {
+        let mut app = secrets_app();
+        let mut form = SecretForm::new_create();
+        form.name = crate::app::input::user_input::UserInput::with_text("prod/app/db");
+        app.secrets.form = Some(form);
+        let (text, color) = screen_and_color(&mut app, "✗");
+        assert!(text.contains("✗ `prod/app/db` already exists. Choose another name."));
+        assert_eq!(color, Some(Color::LightRed));
+
+        app.secrets.form.as_mut().unwrap().name =
+            crate::app::input::user_input::UserInput::with_text("prod/app/new");
+        let (text, color) = screen_and_color(&mut app, "✓");
+        assert!(text.contains("✓ This name is free."));
+        assert_eq!(color, Some(Color::LightGreen));
+
+        // Editing an existing secret: its name is not a problem.
+        app.secrets.form = Some(SecretForm::new_edit("prod/app/db", "", "{}"));
+        let (text, _) = screen_and_color(&mut app, "✗");
+        assert!(!text.contains("already exists"));
+        assert!(!text.contains("This name is free."));
+    }
+
     #[test]
     fn add_form_shows_the_data_type_and_its_key() {
         let mut app = secrets_app();

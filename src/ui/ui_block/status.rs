@@ -1,4 +1,4 @@
-use crate::app::{spinner_frame, App, Service};
+use crate::app::{spinner_frame, App, NameCheck, Service};
 use ratatui::{
     prelude::*,
     style::{Color, Style},
@@ -108,6 +108,34 @@ pub fn render_toast(app: &App, f: &mut Frame) {
                     .padding(Padding::new(2, 2, 1, 1)),
             ),
         toast,
+    );
+}
+
+/// The colour for a name being typed: green when it is free, red when it
+/// can't be used, white while nothing is typed.
+pub fn name_color(check: &NameCheck) -> Color {
+    match check {
+        NameCheck::Empty => Color::White,
+        NameCheck::Taken(_) => Color::LightRed,
+        NameCheck::Free => Color::LightGreen,
+    }
+}
+
+/// Writes the result of a name check on the bottom border of the box the
+/// name is typed in.
+pub fn render_name_check(check: &NameCheck, f: &mut Frame, name_box: Rect) {
+    let text = match check {
+        NameCheck::Empty => return,
+        NameCheck::Taken(reason) => format!(" ✗ {reason} "),
+        NameCheck::Free => String::from(" ✓ This name is free. "),
+    };
+    if name_box.height == 0 || name_box.width < 6 {
+        return;
+    }
+    let width = (text.chars().count() as u16).min(name_box.width - 4);
+    f.render_widget(
+        Paragraph::new(text).style(Style::default().fg(name_color(check)).bold()),
+        Rect::new(name_box.x + 2, name_box.y + name_box.height - 1, width, 1),
     );
 }
 

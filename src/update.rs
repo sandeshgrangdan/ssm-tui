@@ -26,6 +26,13 @@ async fn open_editor(app: &mut App, tui: &mut Tui) {
 /// as `{}`, to be filled in with `e`. Any other data type is checked by AWS,
 /// so its first value is asked for in the editor before anything is added.
 async fn add_parameter(app: &mut App, tui: &mut Tui) {
+    // A name that is empty or already exists is refused here, before the
+    // editor opens and before AWS is asked.
+    let name_check = app.check_new_name(&app.add_ps.1.input);
+    if let Some(problem) = name_check.problem("parameter") {
+        app.set_error(problem);
+        return;
+    }
     let data_type = app.new_data_type();
 
     let first_value = if crate::app::aws::parameter_store::starts_empty(data_type) {

@@ -23,7 +23,14 @@ fn border_color(focused: bool) -> Color {
 }
 
 /// A one-line bordered text field. Returns where the cursor goes.
-fn text_field(f: &mut Frame, area: Rect, title: &str, input: &UserInput, color: Color) -> Position {
+fn text_field(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    input: &UserInput,
+    color: Color,
+    text_color: Color,
+) -> Position {
     // Two border columns, one column of padding and the "> " prompt.
     let width = area.width.saturating_sub(5) as usize;
     let (visible, cursor) = visible_window(&input.input, input.character_index, width);
@@ -31,7 +38,7 @@ fn text_field(f: &mut Frame, area: Rect, title: &str, input: &UserInput, color: 
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("> ", Style::default().fg(Color::White)),
-            visible.into(),
+            Span::styled(visible, Style::default().fg(text_color)),
         ]))
         .block(
             Block::default()
@@ -196,7 +203,17 @@ pub fn render(app: &mut App, f: &mut Frame) {
             Color::DarkGray,
         ),
     };
-    let position = text_field(f, name_area, name_title, &form.name, name_color);
+    // The name of a new secret is checked on every key: green when it is
+    // free, red when a secret with that name already exists.
+    let name_check = (form.mode == FormMode::Create).then(|| app.check_new_name(&form.name.input));
+    let name_text = name_check
+        .as_ref()
+        .map(super::status::name_color)
+        .unwrap_or(Color::Gray);
+    let position = text_field(f, name_area, name_title, &form.name, name_color, name_text);
+    if let Some(check) = &name_check {
+        super::status::render_name_check(check, f, name_area);
+    }
     if form.focus == Focus::Name {
         cursor = Some(position);
     }
@@ -209,6 +226,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
         " Description (optional) ",
         &form.description,
         border_color(description_focused),
+        Color::Reset,
     );
     if description_focused {
         cursor = Some(position);

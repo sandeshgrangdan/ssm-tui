@@ -240,6 +240,7 @@ Good to know:
   - With `text`, `json` or `jsonc` the parameter is added as `{}` and you fill it in with `e`.
   - With any other data type, your editor opens first to ask for the value, because AWS would refuse `{}`. Leave it empty and nothing is added.
   - The data type of an existing parameter is not changed by ssm-tui. When you edit a value, the same data type is sent again, so AWS keeps checking it. A `json` or `jsonc` parameter always opens as a `.json` file.
+- **The name is checked as you type.** In the add form the name is green with "This name is free" when it can be used, and red when a parameter with that name already exists. `Enter` on a red name shows the reason as an error message and sends nothing to AWS. The form for a new secret does the same.
 - **Adding never overwrites.** If the name already exists you get a message and the existing parameter is kept.
 - **The filter looks at names and values,** so you can search for a setting inside a parameter.
 
