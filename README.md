@@ -21,13 +21,13 @@ AWS Parameter Store and Secrets Manager in your terminal: browse, edit, compare 
 Linux and macOS:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/latest/download/ssm-tui-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.2/ssm-tui-installer.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/latest/download/ssm-tui-installer.ps1 | iex"
+powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.2/ssm-tui-installer.ps1 | iex"
 ```
 
 With npm (needs [Node.js](https://nodejs.org); downloads the ready-made program for your system):
