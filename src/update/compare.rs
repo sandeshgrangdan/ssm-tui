@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::edit_input;
 use crate::app::{
-    compare::{profile_names, Body, Verdict},
+    compare::{profile_names, Body, Direction, Verdict},
     App, Service,
 };
 use crate::tui::Tui;
@@ -105,7 +105,7 @@ pub async fn view_keys(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
         _ if comparison.detail.is_some() => {}
         // In read-only mode there is nothing to tick for: the message is
         // all that happens.
-        KeyCode::Char(' ' | 'a' | 'A' | 'p' | 'P') if app.session.read_only => {
+        KeyCode::Char(' ' | 'a' | 'A' | 'p' | 'P' | 'x' | 'X') if app.session.read_only => {
             app.refuse_write();
         }
         KeyCode::Char(' ') => {
@@ -124,6 +124,31 @@ pub async fn view_keys(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             }
         },
         KeyCode::Char('n') | KeyCode::Char('N') => comparison.tick_none(),
+        // Turns the direction around: the selected item need not be the
+        // source.
+        KeyCode::Char('x') | KeyCode::Char('X') => {
+            let ticks = comparison.turn();
+            let (into, _) = comparison.target();
+            // The two names can be the same, in two accounts: the sides
+            // are named, and the item that is written.
+            let mut message = match comparison.direction {
+                Direction::ToHere => format!(
+                    "Turned around: p and P now promote from there into here (`{}`).",
+                    into.name
+                ),
+                Direction::ToThere => format!(
+                    "Turned around: p and P now promote from here into there (`{}`{}).",
+                    into.name,
+                    into.in_profile()
+                ),
+            };
+            match ticks {
+                0 => {}
+                1 => message.push_str(" The 1 tick was taken away."),
+                ticks => message.push_str(&format!(" The {ticks} ticks were taken away.")),
+            }
+            app.set_info(message);
+        }
         KeyCode::Char(key @ ('p' | 'P')) => {
             let whole = key == 'P';
             if let Some(problem) = app.promotion_problem(whole) {
@@ -596,6 +621,38 @@ mod tests {
         assert_eq!(here.writer().writes(), 0);
         // The view under it is as it was.
         assert!(app.comparison.is_some());
+    }
+
+    #[tokio::test]
+    async fn x_turns_the_promotion_around_and_says_where_it_goes_now() {
+        let (mut app, here) = open_view().await;
+        here.takes_writes_for("/dev/shop/env");
+        send(&mut app, &[letter(' '), letter('x')]).await;
+        assert_eq!(
+            message(&app),
+            Some("Turned around: p and P now promote from there into here (`/dev/shop/env`). The 1 tick was taken away.")
+        );
+        assert!(ticked(&app).is_empty());
+
+        // P now writes the value of the other item into the selected one.
+        send(&mut app, &[letter('P')]).await;
+        let review = app.review.as_ref().unwrap();
+        assert_eq!(review.input.name, "/dev/shop/env");
+        assert_eq!(review.input.new_text, PROD);
+        send(&mut app, &[press(KeyCode::Esc), letter('y')]).await;
+
+        // A second x is the first direction again.
+        send(&mut app, &[letter('X')]).await;
+        assert_eq!(
+            message(&app),
+            Some("Turned around: p and P now promote from here into there (`/prod/shop/env`).")
+        );
+
+        // Nothing to turn in read-only mode: nothing can be promoted.
+        app.session.read_only = true;
+        send(&mut app, &[letter('x')]).await;
+        assert_eq!(message(&app), Some(crate::app::aws::READ_ONLY));
+        assert_eq!(here.writer().writes(), 0);
     }
 
     #[tokio::test]

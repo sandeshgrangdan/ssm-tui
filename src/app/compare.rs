@@ -670,10 +670,15 @@ pub enum Body {
     },
 }
 
-/// Can a row with this status be promoted? Only a key that this side has
-/// and that is not the same on the other side.
-pub fn can_promote(status: Status) -> bool {
-    matches!(status, Status::Different | Status::OnlyLeft)
+/// Which way `p` and `P` copy. `x` in the compare view turns it around,
+/// so that the item that was selected need not be the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Direction {
+    /// From the selected item into its twin.
+    #[default]
+    ToThere,
+    /// From the twin into the selected item.
+    ToHere,
 }
 
 /// How many keys a note names before it says "…".
@@ -766,6 +771,8 @@ pub struct Comparison {
     /// The keys ticked to be promoted to the other side. By key, not by
     /// row: reading again and `s` both move the rows.
     pub ticked: BTreeSet<String>,
+    /// Which way a promotion copies.
+    pub direction: Direction,
 }
 
 impl Comparison {
@@ -802,7 +809,59 @@ impl Comparison {
             detail: None,
             detail_max_scroll: 0,
             ticked: BTreeSet::new(),
+            direction: Direction::default(),
         }
+    }
+
+    /// The side that a promotion copies from: its place and what the view
+    /// read there.
+    pub fn source(&self) -> (&Place, &Current) {
+        match self.direction {
+            Direction::ToThere => (&self.here, &self.left),
+            Direction::ToHere => (&self.there, &self.right),
+        }
+    }
+
+    /// The side that a promotion writes into.
+    pub fn target(&self) -> (&Place, &Current) {
+        match self.direction {
+            Direction::ToThere => (&self.there, &self.right),
+            Direction::ToHere => (&self.here, &self.left),
+        }
+    }
+
+    /// "here" or "there": the side that a promotion copies from.
+    pub fn source_word(&self) -> &'static str {
+        match self.direction {
+            Direction::ToThere => "here",
+            Direction::ToHere => "there",
+        }
+    }
+
+    /// The status of a key that only the source side has.
+    fn only_source(&self) -> Status {
+        match self.direction {
+            Direction::ToThere => Status::OnlyLeft,
+            Direction::ToHere => Status::OnlyRight,
+        }
+    }
+
+    /// Can a row with this status be promoted? Only a key that the source
+    /// side has and that is not the same on the other side.
+    pub fn can_promote(&self, status: Status) -> bool {
+        status == Status::Different || status == self.only_source()
+    }
+
+    /// `x`: turns the direction of a promotion around. The ticks go: they
+    /// were set for the other direction. Says how many were taken away.
+    pub fn turn(&mut self) -> usize {
+        self.direction = match self.direction {
+            Direction::ToThere => Direction::ToHere,
+            Direction::ToHere => Direction::ToThere,
+        };
+        let ticks = self.ticked.len();
+        self.ticked.clear();
+        ticks
     }
 
     /// Are the values shown as dots? Only a secret hides them.
@@ -886,7 +945,7 @@ impl Comparison {
             Body::Keys(rows) => rows,
             Body::Lines { .. } => &[],
         };
-        rows.iter().filter(|row| can_promote(row.status))
+        rows.iter().filter(|row| self.can_promote(row.status))
     }
 
     pub fn promotable_count(&self) -> usize {
@@ -909,15 +968,20 @@ impl Comparison {
             Status::Same => Err(format!(
                 "{key} is the same on both sides. There is nothing to promote."
             )),
-            Status::OnlyRight => Err(format!(
-                "Only the other side has {key}. Promoting copies from here to there, and a key is never removed there."
-            )),
-            Status::Different | Status::OnlyLeft => {
+            status if self.can_promote(status) => {
                 if !self.ticked.remove(&key) {
                     self.ticked.insert(key);
                 }
                 Ok(())
             }
+            _ => Err(match self.direction {
+                Direction::ToThere => format!(
+                    "Only the other side has {key}. Promoting copies from here to there, and a key is never removed there. Press x to promote from there to here."
+                ),
+                Direction::ToHere => format!(
+                    "Only this side has {key}. Promoting copies from there to here now, and a key is never removed here. Press x to promote from here to there."
+                ),
+            }),
         }
     }
 
@@ -1303,7 +1367,10 @@ impl App {
     /// to the review box. Otherwise the box says so first.
     async fn other_side_missing(&mut self, shown: Option<Verdict>, here: Place, there: Place) {
         if shown == Some(Verdict::Missing) {
-            self.review_copy(here, there).await;
+            let Some(service) = self.compare.as_ref().map(|compare| compare.service) else {
+                return;
+            };
+            self.review_copy(here, there, service).await;
             return;
         }
         let listed = self.name_exists(&there.name);
@@ -1329,13 +1396,10 @@ impl App {
     /// Opens the review box for a new item `there` with the value and the
     /// settings of the item `here`. Nothing is written before Enter is
     /// pressed in that box.
-    async fn review_copy(&mut self, here: Place, there: Place) {
+    async fn review_copy(&mut self, here: Place, there: Place, service: Service) {
         if self.refuse_write() {
             return;
         }
-        let Some(service) = self.compare.as_ref().map(|compare| compare.service) else {
-            return;
-        };
         let Some(left) = self.read_here(&here, service).await else {
             return;
         };
@@ -1380,6 +1444,7 @@ impl App {
         };
 
         self.compare = None;
+        self.duplicate = None;
         self.open_review(SaveInput {
             name: there.name.clone(),
             current,
@@ -1398,6 +1463,78 @@ impl App {
             // the box does not put it there either.
             review.values_hidden = (service == Service::SecretsManager).then_some(true);
         }
+    }
+
+    /// Enter in the duplicate box with another profile chosen: the copy
+    /// goes into the account of that profile, after the review box. The
+    /// account is asked first whether it has the name already: an item
+    /// there is never overwritten.
+    pub async fn duplicate_to_profile(&mut self) {
+        let Some(duplicate) = self.duplicate.clone() else {
+            return;
+        };
+        let Some(profile) = duplicate.profile().map(str::to_string) else {
+            return;
+        };
+        if let Some(problem) = self.duplicate_problem() {
+            self.set_error(problem);
+            return;
+        }
+        let service = self.service;
+        let name = duplicate.new_name();
+        let Some(here) = self.place_here(&duplicate.source) else {
+            self.set_error("The AWS client is not ready.");
+            return;
+        };
+        let account = match self.account_of(&profile).await {
+            Ok(account) => account,
+            Err(reason) => {
+                self.set_error(format!("{reason} Nothing was copied."));
+                return;
+            }
+        };
+        if self.is_this_account(&account) {
+            // It is this account and this region: the box goes on as if no
+            // profile was chosen, with the checks of this account.
+            if let Some(duplicate) = self.duplicate.as_mut() {
+                duplicate.choice = None;
+            }
+            self.set_error(format!(
+                "The profile {profile} is this same account, so the copy would stay here. Press Enter again to make it here, or Ctrl-p for another profile."
+            ));
+            return;
+        }
+        if let Some(problem) = new_name_problem(service, &name) {
+            self.set_error(format!("It can't be created there. {problem}"));
+            return;
+        }
+        match account.access.exists(service, &name, Some(&profile)).await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.set_error(format!(
+                    "`{name}` already exists in the profile {profile}. Nothing was copied. Choose another name, or press Esc and C to compare the two."
+                ));
+                return;
+            }
+            Err(reason) => {
+                self.set_error(format!(
+                    "Could not check `{name}` in the profile {profile}. {reason} Nothing was copied."
+                ));
+                return;
+            }
+        }
+        let there = Place {
+            // Its own profile decides, not the options of this session.
+            production: session::is_production(&name, Some(&profile), false),
+            name,
+            profile: Some(profile),
+            account: account.id,
+            region: account
+                .region
+                .filter(|region| Some(region) != self.session.region.as_ref()),
+            access: account.access,
+        };
+        self.review_copy(here, there, service).await;
     }
 
     /// `r` in the compare view: reads both items again. The view stays as
@@ -1463,6 +1600,7 @@ impl App {
         new.show_same = old.show_same;
         new.revealed = old.revealed;
         new.scroll = old.scroll;
+        new.direction = old.direction;
         let was: Vec<&Row> = old.promotable().collect();
         new.ticked = new
             .promotable()
@@ -1511,15 +1649,20 @@ impl App {
         if !comparison.ticked_keys().is_empty() {
             return None;
         }
-        Some(String::from(if comparison.promotable_count() == 0 {
-            "There is nothing to promote: no key differs or is only here."
+        Some(if comparison.promotable_count() == 0 {
+            format!(
+                "There is nothing to promote: no key differs or is only {}.",
+                comparison.source_word()
+            )
         } else {
-            "No key is ticked. Tick the keys to promote with Space (a ticks all), then press p."
-        }))
+            String::from(
+                "No key is ticked. Tick the keys to promote with Space (a ticks all), then press p.",
+            )
+        })
     }
 
-    /// Reads this side again before a promotion. The view shows it as it
-    /// was when the view was opened, and a colleague can have saved since.
+    /// Reads the source side again before a promotion. The view shows it as
+    /// it was when the view was opened, and a colleague can have saved since.
     ///
     /// False when it changed, or could not be read: the view is then read
     /// again, a message says so, and nothing goes to the review. The ticks
@@ -1528,8 +1671,9 @@ impl App {
         let Some(comparison) = self.comparison.as_ref() else {
             return false;
         };
-        let (here, service) = (comparison.here.clone(), comparison.service);
-        let shown = comparison.left.clone();
+        let service = comparison.service;
+        let (here, shown) = comparison.source();
+        let (here, shown) = (here.clone(), shown.clone());
         let fresh = match read_found(&here, service).await {
             Ok(fresh) => fresh,
             Err(reason) => {
@@ -1584,17 +1728,17 @@ impl App {
             return;
         };
         let keys = comparison.ticked_keys();
-        let new_text =
-            match pairs::apply_keys(comparison.right.text(), comparison.left.text(), &keys) {
-                Ok(text) => text,
-                Err(reason) => {
-                    self.set_error(format!("{reason} Nothing was promoted."));
-                    return;
-                }
-            };
+        let ((from, source), (into, target)) = (comparison.source(), comparison.target());
+        let new_text = match pairs::apply_keys(target.text(), source.text(), &keys) {
+            Ok(text) => text,
+            Err(reason) => {
+                self.set_error(format!("{reason} Nothing was promoted."));
+                return;
+            }
+        };
         let count = keys_text(keys.len());
-        let label = format!("Promote {count} from {}", comparison.here.name);
-        let done = format!("Promoted {count} into `{}`.", comparison.there.name);
+        let label = format!("Promote {count} from {}", from.name);
+        let done = format!("Promoted {count} into `{}`.", into.name);
         self.review_promotion(new_text, label, done, vec![]);
     }
 
@@ -1614,14 +1758,19 @@ impl App {
         let Some(comparison) = self.comparison.as_ref() else {
             return;
         };
-        let new_text = comparison.left.text().to_string();
+        let ((from, source), (into, _)) = (comparison.source(), comparison.target());
+        let new_text = source.text().to_string();
 
-        // What `p` never does: a key that only the other side has goes.
+        // What `p` never does: a key that only the target has goes.
+        let only_target = match comparison.direction {
+            Direction::ToThere => Status::OnlyRight,
+            Direction::ToHere => Status::OnlyLeft,
+        };
         let mut notes = vec![];
         let only_there: Vec<&str> = match &comparison.body {
             Body::Keys(rows) => rows
                 .iter()
-                .filter(|row| row.status == Status::OnlyRight)
+                .filter(|row| row.status == only_target)
                 .map(|row| row.key.as_str())
                 .collect(),
             Body::Lines { .. } => vec![],
@@ -1639,16 +1788,20 @@ impl App {
                 names.push_str(", …");
             }
             notes.push(format!(
-                "This removes {which} that only `{}` has ({names}): this side does not have {has}.",
-                comparison.there.name
+                "This removes {which} that only `{}` has ({names}): {} side does not have {has}.",
+                into.name,
+                match comparison.direction {
+                    Direction::ToThere => "this",
+                    Direction::ToHere => "the other",
+                }
             ));
         }
         if !comparison.ticked.is_empty() {
             notes.push(String::from("The ticks are not used."));
         }
 
-        let label = format!("Replace the whole value with {}", comparison.here.name);
-        let done = format!("Promoted the whole value into `{}`.", comparison.there.name);
+        let label = format!("Replace the whole value with {}", from.name);
+        let done = format!("Promoted the whole value into `{}`.", into.name);
         self.review_promotion(new_text, label, done, notes);
     }
 
@@ -1667,8 +1820,10 @@ impl App {
             return;
         };
         let service = comparison.service;
-        let there = comparison.there.clone();
-        let current = comparison.right.clone();
+        // `there` is where it writes: the twin, or the selected item when
+        // the direction was turned around.
+        let ((from_place, from), (there, current)) = (comparison.source(), comparison.target());
+        let (there, current) = (there.clone(), current.clone());
         let hidden = comparison.hidden();
 
         // Where it writes comes first: a note that is too long loses its
@@ -1681,20 +1836,30 @@ impl App {
                     there.account_and_region()
                 ),
             );
+        } else if let Some(profile) = &from_place.profile {
+            // Turned around: the two names can be the same, so the box
+            // says which of the two it writes.
+            notes.insert(
+                0,
+                format!(
+                    "This writes into this account. The value comes from the profile {profile} ({}).",
+                    from_place.account_and_region()
+                ),
+            );
         }
         // A value that is encrypted here must not end up readable there
         // without a word.
         if let (
             Current::Parameter { current: from, .. },
             Current::Parameter { current: into, .. },
-        ) = (&comparison.left, &current)
+        ) = (from, &current)
         {
             if from.ps_type == ParameterType::SecureString
                 && into.ps_type != ParameterType::SecureString
             {
                 notes.push(format!(
                     "`{}` is a SecureString, but `{}` is not: there the value is stored without encryption.",
-                    comparison.here.name, there.name
+                    from_place.name, there.name
                 ));
             }
         }
@@ -3167,6 +3332,217 @@ mod tests {
         app.confirm_compare().await;
         assert!(app.comparison.is_some(), "{:?}", message(&app));
         (app, here)
+    }
+
+    /// As `promoting`, but the selected item takes the writes: for a
+    /// promotion that was turned around.
+    async fn promoting_back() -> (App, FakeAccount) {
+        let here = FakeAccount::new("123456789012")
+            .with("/dev/shop/env", DEV)
+            .with("/qa/shop/env", PROD);
+        here.takes_writes_for("/dev/shop/env");
+        let there = FakeAccount::new("210987654321");
+        let mut app = app_with(&["/dev/shop/env", "/qa/shop/env"], &here, &there);
+        app.open_compare(vec![]);
+        app.confirm_compare().await;
+        assert!(app.comparison.is_some(), "{:?}", message(&app));
+        (app, here)
+    }
+
+    #[tokio::test]
+    async fn x_turns_the_direction_and_p_then_promotes_from_there_into_here() {
+        let (mut app, here) = promoting_back().await;
+        // A tick of the first direction does not survive the turn.
+        view(&mut app).move_by(2);
+        view(&mut app).toggle_tick().unwrap();
+        assert_eq!(view(&mut app).turn(), 1);
+        assert_eq!(view(&mut app).direction, Direction::ToHere);
+        assert!(view(&mut app).ticked.is_empty());
+
+        // NEW_FLAG is only here: nothing to bring from there. REPLICA is
+        // only there: it can be ticked now.
+        let refused = view(&mut app).toggle_tick().unwrap_err();
+        assert!(
+            refused.starts_with("Only this side has NEW_FLAG."),
+            "{refused}"
+        );
+        assert!(refused.contains("Press x"), "{refused}");
+        view(&mut app).move_by(1);
+        view(&mut app).toggle_tick().unwrap();
+        view(&mut app).move_by(-2);
+        view(&mut app).toggle_tick().unwrap();
+        assert_eq!(view(&mut app).ticked_keys(), ["DB_HOST", "REPLICA"]);
+        assert_eq!(view(&mut app).promotable_count(), 3);
+        app.promote_keys().await;
+
+        // Only the two keys change in the text of the selected item.
+        let expected = pairs::apply_keys(DEV, PROD, &keys(&["DB_HOST", "REPLICA"])).unwrap();
+        assert!(
+            expected.contains("DB_HOST=db.prod.example.com"),
+            "{expected}"
+        );
+        assert!(expected.contains("REPLICA=db2.example.com"), "{expected}");
+        assert!(expected.contains("APP_ENV=dev") && expected.contains("NEW_FLAG=true"));
+        let left = app.comparison.as_ref().unwrap().left.clone();
+        let review = app.review.as_ref().unwrap();
+        assert_eq!(review.input.name, "/dev/shop/env");
+        assert_eq!(review.input.label, "Promote 2 keys from /qa/shop/env");
+        assert_eq!(review.input.new_text, expected);
+        // The save starts from what the view read here.
+        assert_eq!(review.input.current, left);
+        assert!(review.input.on_screen);
+        assert_eq!(here.writer().writes(), 0);
+
+        app.confirm_review().await;
+        assert!(app.review.is_none(), "{:?}", message(&app));
+        assert_eq!(here.writer().item().unwrap().text, expected);
+        assert_eq!(
+            message(&app),
+            Some("Promoted 2 keys into `/dev/shop/env`. It is version 2 now.")
+        );
+        // The view was read again and keeps its direction.
+        let view = app.comparison.as_ref().unwrap();
+        assert_eq!(view.direction, Direction::ToHere);
+        assert_eq!(view.left.text(), expected);
+        assert!(view.ticked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn turned_around_capital_p_replaces_the_value_here_and_names_what_goes() {
+        let (mut app, here) = promoting_back().await;
+        view(&mut app).turn();
+        app.promote_whole().await;
+
+        let review = app.review.as_ref().unwrap();
+        assert_eq!(review.input.name, "/dev/shop/env");
+        assert_eq!(
+            review.input.label,
+            "Replace the whole value with /qa/shop/env"
+        );
+        assert_eq!(review.input.new_text, PROD);
+        assert_eq!(
+            review.note.as_deref(),
+            Some("This removes 1 key that only `/dev/shop/env` has (NEW_FLAG): the other side does not have it.")
+        );
+        app.confirm_review().await;
+        assert_eq!(here.writer().item().unwrap().text, PROD);
+        assert_eq!(
+            message(&app),
+            Some("Promoted the whole value into `/dev/shop/env`. It is version 2 now.")
+        );
+    }
+
+    #[tokio::test]
+    async fn turned_around_the_other_side_is_the_one_read_again_before_a_promotion() {
+        let (mut app, here) = promoting_back().await;
+        view(&mut app).turn();
+        view(&mut app).tick_all();
+        // A colleague saves the other item, which is the source now.
+        here.put(
+            "/qa/shop/env",
+            Read::Found(Current::Parameter {
+                current: crate::app::save::fake::parameter("/qa/shop/env", "APP_ENV=qa", 2),
+                exists: true,
+            }),
+        );
+        app.promote_keys().await;
+        assert!(app.review.is_none());
+        let said = message(&app).unwrap();
+        assert!(
+            said.starts_with("`/qa/shop/env` changed since this view read it (version 1 to 2). Nothing was promoted."),
+            "{said}"
+        );
+        assert_eq!(app.comparison.as_ref().unwrap().right.text(), "APP_ENV=qa");
+    }
+
+    /// The duplicate box open on `/ledger/env`, with the profile
+    /// `demo-prod` chosen.
+    fn duplicating(here: &FakeAccount, there: &FakeAccount) -> App {
+        let mut app = app_with(&["/ledger/env"], here, there);
+        app.open_duplicate_with(["demo", "demo-prod"].map(String::from).to_vec());
+        let duplicate = app.duplicate.as_mut().unwrap();
+        // The same name is the suggestion: it has no environment part.
+        assert_eq!(duplicate.new_name(), "/ledger/env");
+        assert!(duplicate.problem().is_some());
+        assert!(duplicate.next_account());
+        assert!(duplicate.next_account());
+        assert_eq!(duplicate.profile(), Some("demo-prod"));
+        assert_eq!(duplicate.problem(), None);
+        app
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_can_go_into_another_account_after_a_review() {
+        let here = FakeAccount::new("123456789012").with("/ledger/env", DEV);
+        let there = FakeAccount::new("210987654321");
+        let mut app = duplicating(&here, &there);
+        assert_eq!(app.duplicate_problem(), None);
+        app.duplicate_selected().await;
+
+        // The box is gone and the review says where the copy goes.
+        assert!(app.duplicate.is_none(), "{:?}", message(&app));
+        let review = app.review.as_ref().unwrap();
+        assert_eq!(review.input.name, "/ledger/env");
+        assert_eq!(review.input.label, "Copy of /ledger/env");
+        assert_eq!(review.input.new_text, DEV);
+        assert!(review.creates());
+        assert!(!review.input.on_screen);
+        assert_eq!(
+            review.input.writer.other_profile.as_deref(),
+            Some("demo-prod")
+        );
+        assert_eq!(
+            review.note.as_deref(),
+            Some("This creates it in the profile demo-prod (account 210987654321).")
+        );
+        // Nothing is written before the review is confirmed, and nothing
+        // ever in this account.
+        assert_eq!(there.writer().writes(), 0);
+        assert_eq!(here.writer().writes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_never_overwrites_an_item_of_the_other_account() {
+        let here = FakeAccount::new("123456789012").with("/ledger/env", DEV);
+        let there = FakeAccount::new("210987654321").with("/ledger/env", PROD);
+        let mut app = duplicating(&here, &there);
+        app.duplicate_selected().await;
+        assert!(app.review.is_none());
+        assert!(app.duplicate.is_some());
+        assert_eq!(
+            message(&app),
+            Some("`/ledger/env` already exists in the profile demo-prod. Nothing was copied. Choose another name, or press Esc and C to compare the two.")
+        );
+        assert_eq!(there.writer().writes(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_into_a_profile_of_this_same_account_stays_here() {
+        let here = FakeAccount::new("123456789012").with("/ledger/env", DEV);
+        // The profile leads to the account of this session.
+        let there = FakeAccount::new("123456789012");
+        let mut app = duplicating(&here, &there);
+        app.duplicate_selected().await;
+        assert!(app.review.is_none());
+        let duplicate = app.duplicate.as_ref().unwrap();
+        assert_eq!(duplicate.profile(), None);
+        assert!(message(&app)
+            .unwrap()
+            .starts_with("The profile demo-prod is this same account"));
+        // With this account chosen the same name is refused again.
+        assert!(app.duplicate_problem().is_some());
+    }
+
+    #[tokio::test]
+    async fn the_other_account_is_not_asked_for_a_name_that_aws_never_takes() {
+        let here = FakeAccount::new("123456789012").with("/ledger/env", DEV);
+        let there = FakeAccount::new("210987654321");
+        let mut app = duplicating(&here, &there);
+        app.duplicate.as_mut().unwrap().input = UserInput::with_text("/ledger/e nv!");
+        assert!(app.duplicate_problem().is_some());
+        app.duplicate_selected().await;
+        assert!(app.review.is_none() && app.duplicate.is_some());
+        assert!(there.calls().is_empty(), "{:?}", there.calls());
     }
 
     fn view(app: &mut App) -> &mut Comparison {

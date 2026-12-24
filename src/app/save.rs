@@ -1516,7 +1516,7 @@ impl App {
         let moved = self.review.as_ref().is_some_and(|review| {
             review.conflict.is_some()
                 || self.comparison.as_ref().is_some_and(|comparison| {
-                    review.input.current.version_label() != comparison.right.version_label()
+                    review.input.current.version_label() != comparison.target().1.version_label()
                 })
         });
         self.discard_review();
@@ -1619,7 +1619,9 @@ impl App {
         let read_again = if let Some(comparison) = &self.comparison {
             // A saved secret is selected in its list. Under the compare
             // view the selection stays on the item that the view is about.
-            if comparison.service == Service::SecretsManager && comparison.there.profile.is_none() {
+            if comparison.service == Service::SecretsManager
+                && comparison.target().0.profile.is_none()
+            {
                 let here = comparison.here.name.clone();
                 self.secrets.select_by_name(&here);
             }

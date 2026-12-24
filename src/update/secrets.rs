@@ -36,7 +36,8 @@ async fn normal_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut T
         KeyCode::Char('m') | KeyCode::Char('M') => super::toggle_mouse(app, tui),
         KeyCode::Char('z') | KeyCode::Char('Z') => super::open_copy_view(app, tui),
         KeyCode::Char('D') if !key_event.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.open_duplicate()
+            let profiles = crate::app::compare::profile_names().await;
+            app.open_duplicate_with(profiles);
         }
         KeyCode::Char('C') if !ctrl => super::compare::open(app).await,
         KeyCode::Char('H') => {

@@ -9,11 +9,11 @@ All notable changes to ssm-tui are listed here. The format follows [Keep a Chang
 - **History view (`H`):** every version of a parameter or a secret, with the changes between versions, a chart of the changes, and details that say who changed a version and when.
 - **Find in the history (`/`):** show only the versions that changed a text, for example one key.
 - **Restore (`R`):** save an older version again as a new version, after a review.
-- **Review before every change:** before an existing value is changed, and before a parameter is added, a box shows the lines you add and remove, the size against the limit, and warnings for JSON that is not valid, lines that are not `KEY=VALUE`, and keys set twice. Nothing is saved before `Enter`. A new secret and a duplicate are created at once: they never overwrite anything.
+- **Review before every change:** before an existing value is changed, and before a parameter is added, a box shows the lines you add and remove, the size against the limit, and warnings for JSON that is not valid, lines that are not `KEY=VALUE`, and keys set twice. Nothing is saved before `Enter`. A new secret and a duplicate in this account are created at once: they never overwrite anything.
 - **Conflict box:** when a colleague saved the same item while you were editing, you see their change and yours, and choose to merge, overwrite, edit again or discard. Their change is never overwritten without asking.
 - **Compare (`C`):** compare an item with another one key by key, in the same account or in another account through another AWS profile. A twin that does not exist can be created as a copy.
-- **Promote:** tick keys in the compare view and put them into the other item (`p`), or replace its whole value (`P`).
-- **Duplicate (`D`):** copy a parameter or a secret to a new name. `Tab` changes the environment in the name.
+- **Promote:** tick keys in the compare view and put them into the other item (`p`), or replace its whole value (`P`). `x` turns the direction around, to promote from there to here.
+- **Duplicate (`D`):** copy a parameter or a secret to a new name. `Tab` changes the environment in the name, and `Ctrl-p` sends the copy into another account through another AWS profile, after a review.
 - **Install with npm:** `npm install -g ssm-tui`. A release now also publishes the npm package.
 - **Copy menu (`c`):** copy the name, the ARN, the whole value or the value of one key.
 - **Copy view (`z`):** the content alone on the whole screen, to select several lines with the mouse.

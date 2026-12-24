@@ -1075,6 +1075,38 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_box_names_the_account_that_the_copy_goes_to() {
+        let mut app = secrets_app();
+        app.secrets.set_entries(vec![SecretEntry {
+            name: "dev/product/db".into(),
+            ..SecretEntry::default()
+        }]);
+        app.secrets.apply_filter("");
+        app.list_select(0);
+
+        // Without another profile there is nothing to choose.
+        app.open_duplicate();
+        let text = screen(&mut app);
+        assert!(text.contains("Into:      this account  (no other AWS profile was found)"));
+
+        app.open_duplicate_with(vec![String::from("demo-prod")]);
+        let text = screen(&mut app);
+        assert!(text.contains("Into:      this account  (Ctrl-p changes it)"));
+        assert!(text.contains("Ctrl-p: account"));
+        assert!(text.contains("Copies the value, description, KMS key and tags."));
+
+        // Another account: its own key, no tags, and it is asked on Enter.
+        assert!(app.duplicate.as_mut().unwrap().next_account());
+        let text = screen(&mut app);
+        assert!(text.contains("Into:      the profile demo-prod  (Ctrl-p changes it)"));
+        assert!(text.contains("Enter asks that account, then shows a review."));
+        assert!(text.contains("KMS key: its default. No tags."));
+        assert!(!text.contains("This name is free"));
+        // The profile name makes the copy production.
+        assert!(text.contains("+ Duplicate secret  PROD "), "{text}");
+    }
+
+    #[test]
     fn duplicate_box_shows_the_original_and_the_suggested_name() {
         let mut app = secrets_app();
         app.secrets.set_entries(vec![SecretEntry {

@@ -1,5 +1,5 @@
 use super::status::prod_tag;
-use crate::app::{App, Service};
+use crate::app::{aws::session, App, Service};
 use ratatui::{
     prelude::*,
     style::{Color, Style},
@@ -14,28 +14,58 @@ pub fn render(app: &mut App, f: &mut Frame) {
     let Some(duplicate) = &app.duplicate else {
         return;
     };
-    let (name_color, verdict) = match &problem {
-        Some(problem) => (Color::LightRed, format!("✗ {problem}")),
-        None => (Color::LightGreen, String::from("✓ This name is free.")),
-    };
-    let (what, copied) = match app.service {
-        Service::ParameterStore => (
-            "parameter",
-            "Copies the value, type, tier, data type, description and KMS key.",
+    let profile = duplicate.profile();
+    let (name_color, verdict) = match (&problem, profile) {
+        (Some(problem), _) => (Color::LightRed, format!("✗ {problem}")),
+        (None, None) => (Color::LightGreen, String::from("✓ This name is free.")),
+        // Only that account can say whether it has the name.
+        (None, Some(_)) => (
+            Color::LightYellow,
+            String::from("Enter asks that account, then shows a review."),
         ),
-        Service::SecretsManager => ("secret", "Copies the value, description, KMS key and tags."),
+    };
+    let what = match app.service {
+        Service::ParameterStore => "parameter",
+        Service::SecretsManager => "secret",
+    };
+    // A KMS key belongs to its account, so it does not go along.
+    let copied = match (app.service, profile) {
+        (Service::ParameterStore, None) => {
+            "Copies the value, type, tier, data type, description and KMS key."
+        }
+        (Service::ParameterStore, Some(_)) => {
+            "Copies the value, type, tier, data type and description. KMS key: its default."
+        }
+        (Service::SecretsManager, None) => "Copies the value, description, KMS key and tags.",
+        (Service::SecretsManager, Some(_)) => {
+            "Copies the value and description. KMS key: its default. No tags."
+        }
+    };
+    let account = match profile {
+        None => String::from("this account"),
+        Some(profile) => format!("the profile {profile}"),
+    };
+    let account_hint = if duplicate.profiles.is_empty() {
+        "  (no other AWS profile was found)"
+    } else {
+        "  (Ctrl-p changes it)"
     };
 
     // The copy is production when its new name says so: Tab can turn a
-    // dev name into a prod one.
+    // dev name into a prod one. In another account its own profile decides.
+    let name = duplicate.new_name();
+    let production = match profile {
+        None => app.is_production(&name),
+        Some(profile) => session::is_production(&name, Some(profile), false),
+    };
     let mut title = vec![Span::raw(format!(" + Duplicate {what} "))];
-    if app.is_production(&duplicate.new_name()) {
+    if production {
         title.extend([prod_tag(), Span::raw(" ")]);
     }
 
     let screen = f.area();
     let width = 84.min(screen.width);
-    let height = 12.min(screen.height);
+    let height = 13.min(screen.height);
     let area = Rect::new(
         screen.x + (screen.width - width) / 2,
         screen.y + (screen.height - height) / 2,
@@ -62,6 +92,11 @@ pub fn render(app: &mut App, f: &mut Frame) {
             format!("           {verdict}"),
             Style::default().fg(name_color),
         )),
+        Line::from(vec![
+            Span::styled("Into:      ", label),
+            Span::styled(account, Style::default().fg(Color::White).bold()),
+            Span::styled(account_hint, Style::default().fg(Color::Gray)),
+        ]),
         Line::from(""),
         Line::from(Span::styled(copied, Style::default().fg(Color::Gray))),
         Line::from(Span::styled(
@@ -80,9 +115,11 @@ pub fn render(app: &mut App, f: &mut Frame) {
                 .title(Line::from(title))
                 .title_style(Style::default().bold().fg(name_color))
                 .title_bottom(
-                    Line::from(" Tab: next environment   Enter: duplicate   Esc: cancel ")
-                        .right_aligned()
-                        .fg(Color::LightCyan),
+                    Line::from(
+                        " Tab: environment   Ctrl-p: account   Enter: duplicate   Esc: cancel ",
+                    )
+                    .right_aligned()
+                    .fg(Color::LightCyan),
                 )
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)

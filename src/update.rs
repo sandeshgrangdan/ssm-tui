@@ -216,6 +216,17 @@ async fn duplicate_keys(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             }
             app.duplicate_selected().await;
         }
+        // The account that the copy goes to: this one, then each other
+        // profile.
+        KeyCode::Char('p') | KeyCode::Char('P')
+            if key_event.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            if !duplicate.next_account() {
+                app.set_error(
+                    "No other AWS profile was found in the AWS config and credentials files.",
+                );
+            }
+        }
         // The name moves on to the next environment, when it has one.
         KeyCode::Tab if !duplicate.cycle_environment() => app.set_error(
             "No dev, qa, uat or prod part in this name to change. Edit the name by hand.",
@@ -446,7 +457,10 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
             KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
             KeyCode::Char('m') | KeyCode::Char('M') => toggle_mouse(app, tui),
             KeyCode::Char('z') | KeyCode::Char('Z') => open_copy_view(app, tui),
-            KeyCode::Char('D') => app.open_duplicate(),
+            KeyCode::Char('D') => {
+                let profiles = crate::app::compare::profile_names().await;
+                app.open_duplicate_with(profiles);
+            }
             KeyCode::Char('C') => compare::open(app).await,
             KeyCode::Char('H') => {
                 tui.draw_busy(app, "Reading history");

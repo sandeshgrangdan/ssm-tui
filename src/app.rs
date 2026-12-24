@@ -921,6 +921,13 @@ impl App {
 
     /// Opens the duplicate box for the selected parameter or secret.
     pub fn open_duplicate(&mut self) {
+        self.open_duplicate_with(vec![]);
+    }
+
+    /// Opens the duplicate box. `profiles` are the AWS profiles found on
+    /// this computer: the copy can go to one of them with Ctrl-p. The one
+    /// of this session is left out, because it is "this account".
+    pub fn open_duplicate_with(&mut self, profiles: Vec<String>) {
         if self.refuse_write() {
             return;
         }
@@ -929,7 +936,15 @@ impl App {
             return;
         }
         match self.selected_name() {
-            Some(name) => self.duplicate = Some(duplicate::Duplicate::new(&name)),
+            Some(name) => {
+                let own = self.session.profile.clone();
+                let mut duplicate = duplicate::Duplicate::new(&name);
+                duplicate.profiles = profiles
+                    .into_iter()
+                    .filter(|profile| Some(profile) != own.as_ref())
+                    .collect();
+                self.duplicate = Some(duplicate);
+            }
             None => self.set_error("Select an item to duplicate first."),
         }
     }
@@ -992,6 +1007,12 @@ impl App {
             return Some(problem.to_string());
         }
         let name = duplicate.new_name();
+        // What another account has, only that account can say: it is asked
+        // when Enter is pressed. A character that AWS never takes is
+        // refused at once.
+        if duplicate.profile().is_some() {
+            return name_character_problem(self.service, &name);
+        }
         self.name_exists(&name)
             .then(|| format!("`{name}` already exists. Choose another name."))
     }
@@ -1004,6 +1025,10 @@ impl App {
         };
         if let Some(problem) = self.duplicate_problem() {
             self.set_error(problem);
+            return;
+        }
+        if duplicate.profile().is_some() {
+            self.duplicate_to_profile().await;
             return;
         }
         let name = duplicate.new_name();

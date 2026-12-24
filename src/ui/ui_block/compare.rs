@@ -16,7 +16,7 @@ use super::{
 };
 use crate::app::{
     aws::session,
-    compare::{can_promote, Body, Comparison, Place, Verdict},
+    compare::{Body, Comparison, Direction, Place, Verdict},
     history::diff_stats,
     pairs::{Row, Status},
     secrets::form::visible_window,
@@ -336,7 +336,7 @@ fn column_widths(rows: &[Row], width: usize) -> (usize, usize) {
 
 /// The tick column of a row: a tick, a dot where one can be set, or
 /// nothing for a row that has nothing to promote.
-fn tick_span(row: &Row, ticked: bool, can_tick: bool) -> Span<'static> {
+fn tick_span(promotable: bool, ticked: bool, can_tick: bool) -> Span<'static> {
     if !can_tick {
         Span::raw(" ".repeat(TICK_COLUMNS))
     } else if ticked {
@@ -344,7 +344,7 @@ fn tick_span(row: &Row, ticked: bool, can_tick: bool) -> Span<'static> {
             cell("✓", TICK_COLUMNS),
             Style::default().fg(Color::LightGreen).bold(),
         )
-    } else if can_promote(row.status) {
+    } else if promotable {
         Span::styled(cell("·", TICK_COLUMNS), Style::default().fg(Color::Gray))
     } else {
         Span::raw(" ".repeat(TICK_COLUMNS))
@@ -353,6 +353,8 @@ fn tick_span(row: &Row, ticked: bool, can_tick: bool) -> Span<'static> {
 
 fn row_line(
     row: &Row,
+    // Can this row be promoted in the direction of the view?
+    promotable: bool,
     // `None` when nothing can be ticked at all: in read-only mode.
     ticked: Option<bool>,
     selected: bool,
@@ -376,7 +378,7 @@ fn row_line(
     let right = shown_value(row.right.as_deref(), hidden);
 
     let line = Line::from(vec![
-        tick_span(row, ticked == Some(true), ticked.is_some()),
+        tick_span(promotable, ticked == Some(true), ticked.is_some()),
         Span::styled(cell(word, STATUS_COLUMNS), Style::default().fg(color)),
         Span::styled(
             cell(&row.key, key_width.saturating_sub(1)),
@@ -421,13 +423,19 @@ fn render_rows(comparison: &Comparison, read_only: bool, f: &mut Frame, area: Re
     }
 
     let (key_width, value_width) = column_widths(rows, width);
+    // The arrow says which way p and P copy.
+    let (here, there) = match (read_only, comparison.direction) {
+        (true, _) => ("HERE", "THERE"),
+        (false, Direction::ToThere) => ("HERE →", "THERE"),
+        (false, Direction::ToHere) => ("HERE", "← THERE"),
+    };
     let mut lines = vec![Line::from(vec![
         Span::raw(" ".repeat(TICK_COLUMNS)),
         Span::styled(cell("", STATUS_COLUMNS), dim),
         Span::styled(cell("KEY", key_width), dim),
-        Span::styled(cell("HERE", value_width.saturating_sub(1)), dim),
+        Span::styled(cell(here, value_width.saturating_sub(1)), dim),
         Span::raw(" "),
-        Span::styled(cell("THERE", value_width), dim),
+        Span::styled(cell(there, value_width), dim),
     ])];
 
     // The selected row is always on screen.
@@ -441,6 +449,7 @@ fn render_rows(comparison: &Comparison, read_only: bool, f: &mut Frame, area: Re
             .map(|(index, row)| {
                 row_line(
                     row,
+                    comparison.can_promote(row.status),
                     (!read_only).then(|| comparison.ticked.contains(&row.key)),
                     index == comparison.selected,
                     comparison.hidden(),
@@ -596,11 +605,12 @@ fn view_footer(comparison: &Comparison, read_only: bool, width: usize) -> String
     };
     let variants: Vec<String> = match (&comparison.body, read_only) {
         (Body::Keys(_), false) => vec![
-            format!(" Space: tick · a/n: all, none · p: promote ticked · P: whole value · Enter: in full · s: same · {show}y: copy · r: read again · Esc: close "),
-            format!(" Space: tick · a/n: all, none · p: promote ticked · P: whole value · Enter: in full · s: same · {show}Esc: close "),
-            format!(" Space: tick · a: all · p: promote · P: whole value · Enter: in full · s: same · {show}Esc: close "),
-            format!(" Space: tick · a: all · p: promote · P: whole value · {show}Esc: close "),
-            String::from(" Space: tick · a: all · p: promote · P: whole value · Esc: close "),
+            format!(" Space: tick · a/n: all, none · p: promote ticked · P: whole value · x: turn around · Enter: in full · s: same · {show}y: copy · r: read again · Esc: close "),
+            format!(" Space: tick · a/n: all, none · p: promote · P: whole value · x: turn · Enter: in full · s: same · {show}Esc: close "),
+            format!(" Space: tick · a: all · p: promote · P: whole value · x: turn · Enter: in full · s: same · {show}Esc: close "),
+            format!(" Space: tick · a: all · p: promote · P: whole value · x: turn · s: same · {show}Esc: close "),
+            format!(" Space: tick · a: all · p: promote · P: whole value · x: turn · {show}Esc: close "),
+            String::from(" Space: tick · a: all · p: promote · P: whole value · x: turn · Esc: close "),
             String::from(" Space: tick · p: promote · Esc: close "),
         ],
         (Body::Keys(_), true) => vec![
@@ -609,8 +619,8 @@ fn view_footer(comparison: &Comparison, read_only: bool, width: usize) -> String
             format!(" Enter: in full · s: same · {show}Esc: close "),
         ],
         (Body::Lines { .. }, false) => vec![
-            format!(" j/k: scroll · P: promote the whole value · {show}y: copy · r: read again · Esc: close "),
-            format!(" P: promote the whole value · {show}Esc: close "),
+            format!(" j/k: scroll · P: promote the whole value · x: turn around · {show}y: copy · r: read again · Esc: close "),
+            format!(" P: promote the whole value · x: turn around · {show}Esc: close "),
             String::from(" P: promote · Esc: close "),
         ],
         (Body::Lines { .. }, true) => vec![format!(
@@ -628,24 +638,49 @@ fn promote_line(comparison: &Comparison, read_only: bool, width: usize) -> Optio
     if read_only {
         return None;
     }
-    let into = &comparison.there.name;
+    let into = &comparison.target().0.name;
+    // Said only when the direction was turned around: the usual one reads
+    // as before.
+    let (side, from, here) = match comparison.direction {
+        Direction::ToThere => ("this side", "", ""),
+        Direction::ToHere => ("the other side", " from there", ", here"),
+    };
     let ticked = comparison.ticked.len();
     let (text, style) = match &comparison.body {
         Body::Lines { .. } => (
-            format!("P promotes the whole value of this side into {into}."),
+            format!("P promotes the whole value of {side} into {into}{here}."),
             Style::default().fg(Color::Gray),
         ),
         Body::Keys(_) if ticked > 0 => (
             format!(
-                "✓ {ticked} ticked of {}. p promotes {} into {into}.",
+                "✓ {ticked} ticked of {}. p promotes {}{from} into {into}{here}.",
                 comparison.promotable_count(),
                 if ticked == 1 { "it" } else { "them" },
             ),
             Style::default().fg(Color::LightGreen).bold(),
         ),
-        Body::Keys(_) if comparison.promotable_count() == 0 => return None,
+        // Nothing to promote this way, but the other side has keys of
+        // its own: the other direction has work.
+        Body::Keys(_) if comparison.promotable_count() == 0 => {
+            let other_way = match comparison.direction {
+                Direction::ToThere => comparison.counts.only_right,
+                Direction::ToHere => comparison.counts.only_left,
+            };
+            if other_way == 0 {
+                return None;
+            }
+            (
+                format!(
+                    "No key differs or is only {}. Press x to promote the other way.",
+                    comparison.source_word()
+                ),
+                Style::default().fg(Color::Gray),
+            )
+        }
         Body::Keys(_) => (
-            format!("Space ticks a key, a ticks all. Then p promotes them into {into}."),
+            format!(
+                "Space ticks a key, a ticks all. Then p promotes them{from} into {into}{here}."
+            ),
             Style::default().fg(Color::Gray),
         ),
     };

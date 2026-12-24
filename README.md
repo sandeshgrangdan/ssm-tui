@@ -10,8 +10,8 @@ AWS Parameter Store and Secrets Manager in your terminal: browse, edit, compare 
 - **Secrets Manager:** the same, with a key/value form. Values stay hidden until you press `v`.
 - **History and diff:** every version, what changed, who changed it and when. Restore an old version.
 - **Safe saves:** every change is shown before it is saved. If a colleague saved in the meantime, you are asked what to do. Their work is never overwritten without asking.
-- **Compare and promote:** compare an item with its twin in another environment or another AWS account, key by key. Promote the keys you tick.
-- **Duplicate:** copy an item to a new name, for example from `/dev/shop/env` to `/qa/shop/env`.
+- **Compare and promote:** compare an item with its twin in another environment or another AWS account, key by key. Promote the keys you tick, in either direction.
+- **Duplicate:** copy an item to a new name, for example from `/dev/shop/env` to `/qa/shop/env`, in this account or in another one.
 - **Copy:** the whole value, one key, the name or the ARN.
 - **Production marks:** production items are marked in red, and a change to one asks you to type its name.
 - **Read-only mode:** start with `--read-only` and nothing can be changed.

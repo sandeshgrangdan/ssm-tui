@@ -37,6 +37,11 @@ pub struct Duplicate {
     pub source: String,
     /// The name of the copy, being typed.
     pub input: UserInput,
+    /// The other AWS profiles that the copy can go to.
+    pub profiles: Vec<String>,
+    /// The chosen profile, as a place in `profiles`. `None` is this
+    /// account, which is where a copy goes unless another is chosen.
+    pub choice: Option<usize>,
 }
 
 impl Duplicate {
@@ -47,7 +52,30 @@ impl Duplicate {
         Self {
             source: source.to_string(),
             input: UserInput::with_text(&suggestion),
+            profiles: vec![],
+            choice: None,
         }
+    }
+
+    /// The chosen profile. `None` is the account of this session.
+    pub fn profile(&self) -> Option<&str> {
+        self.choice
+            .and_then(|index| self.profiles.get(index))
+            .map(String::as_str)
+    }
+
+    /// `Ctrl-p`: this account, then each other profile, then this account
+    /// again. False when there is no other profile.
+    pub fn next_account(&mut self) -> bool {
+        if self.profiles.is_empty() {
+            return false;
+        }
+        self.choice = match self.choice {
+            None => Some(0),
+            Some(index) if index + 1 < self.profiles.len() => Some(index + 1),
+            Some(_) => None,
+        };
+        true
     }
 
     pub fn new_name(&self) -> String {
@@ -70,8 +98,9 @@ impl Duplicate {
         let name = self.new_name();
         if name.is_empty() || name == "/" {
             Some("Enter a name for the copy.")
-        } else if name == self.source {
-            Some("The new name is the same as the original. Change it first.")
+        } else if name == self.source && self.choice.is_none() {
+            // In another account the same name is the usual case.
+            Some("The new name is the same as the original. Change it, or the account with Ctrl-p.")
         } else {
             None
         }

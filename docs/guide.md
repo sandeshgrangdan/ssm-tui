@@ -199,7 +199,7 @@ With a waiting period, the secret is only scheduled for deletion. It is struck o
 
 ## Before a save: the review box
 
-Every change of an existing value goes through this box: an edit, a promotion and a restore. So do a new parameter and a copy made from the compare box. A new secret and a duplicate (`D`) are created at once, without this box: they never overwrite anything. The box shows the lines you add (`+`) and remove (`-`), the number of lines, and the size against the limit, for example `+1 -1 lines · 52 of 4,096 bytes (Standard tier)`.
+Every change of an existing value goes through this box: an edit, a promotion and a restore. So do a new parameter, a copy made from the compare box and a duplicate into another account. A new secret and a duplicate (`D`) in this account are created at once, without this box: they never overwrite anything. The box shows the lines you add (`+`) and remove (`-`), the number of lines, and the size against the limit, for example `+1 -1 lines · 52 of 4,096 bytes (Standard tier)`.
 
 | Key | What it does |
 | --- | --- |
@@ -241,12 +241,14 @@ Press `D` (`Shift-d`) on a parameter or a secret to copy it to a new name.
 | Key | What it does |
 | --- | --- |
 | `Tab` | Change the environment in the name: dev, qa, uat, prod, then dev again |
+| `Ctrl-p` | Choose where the copy goes: this account, then each other AWS profile, then this account again |
 | `←` `→` `Home` `End` `Backspace` | Edit the name |
-| `Enter` | Make the copy at once, without a review box, and select it |
+| `Enter` | In this account: make the copy at once, without a review box, and select it. In another account: check the name there, then show the review box |
 | `Esc` | Cancel |
 
 - When the name has a part `dev`, `qa`, `uat` or `prod`, the box opens with the next one filled in.
 - The name is checked as you type. An existing name is never overwritten.
+- **Into another account:** the copy goes into this account unless you choose another profile with `Ctrl-p`. The line "Into:" says where it goes. The same name is allowed there. `Enter` asks that account whether the name exists; if it does, nothing is copied. Otherwise the [review box](#before-a-save-the-review-box) says which profile and account it creates the item in. The copy gets the default KMS key of that account, and tags are not copied. If the copy is production, you type its name.
 - **Copied for a parameter:** the value as it is in AWS now, type, tier, data type, description and KMS key. Not copied: tags, policies and the allowed pattern.
 - **Copied for a secret:** the value, description, KMS key and tags. Not copied: tags that start with `aws:`, rotation settings, the resource policy and replicas.
 - The copy of a secret whose value is hidden stays hidden. Press `v` on it to see the value.
@@ -280,14 +282,19 @@ The compare view takes the whole screen. The first lines say what is "Here" and 
 
 ## Promote
 
-Promote from the compare view. "Here" is the source, "There" is the target.
+Promote from the compare view. At first "Here" is the source and "There" is the target. Press `x` to turn it around, so that you promote from there to here without opening the compare from the other item.
 
 | Key | What it does |
 | --- | --- |
-| `Space` | Tick a key that is different or only here |
+| `Space` | Tick a key that is different or only on the source side |
 | `a`, `n` | Tick all such keys, or none |
-| `p` | Put the ticked keys into the other item |
-| `P` | Replace the whole value of the other item with this side's |
+| `p` | Put the ticked keys into the target |
+| `P` | Replace the whole value of the target with the source's |
+| `x` | Turn the direction around: here to there, or there to here |
+
+- The arrow in the column titles shows the direction: `HERE →` or `← THERE`. The line above the keys names the item that is written.
+- `x` takes the ticks away: they were set for the other direction.
+- The points below say "this side" and "the other" for the first direction. After `x` they hold the other way round.
 
 - `p` changes only the ticked keys. The rest of the other text is not touched, and `p` never removes a key on the other side.
 - `P` is the only choice for values without keys. The review shows which keys of the other side go.
@@ -373,7 +380,7 @@ An item counts as production when one of these is true:
 
 **The rule for non-prod:** a part that is joined to `non`, `not` or `pre` before it by `-`, `_` or `.` does not count. `non-prod`, `not-prod` and `pre-prod` are not production. A `/` between them ends that: `/non/prod/x` is production.
 
-What production changes: a red mark in the list, a red `PROD` tag in the header and in the boxes, and a typed name before a save. The name is asked for a change of an item that exists, for a copy made from the compare box, and before a delete as for every item. It is not asked for a new parameter from the add form, a new secret or a duplicate: these create an item under a name you just typed or saw, and never overwrite one.
+What production changes: a red mark in the list, a red `PROD` tag in the header and in the boxes, and a typed name before a save. The name is asked for a change of an item that exists, for a copy made from the compare box, and before a delete as for every item. It is not asked for a new parameter from the add form, a new secret or a duplicate in this account: these create an item under a name you just typed or saw, and never overwrite one.
 
 ## Read-only mode
 
