@@ -53,6 +53,9 @@ cargo-dist-version = "0.21.0"
 ci = "github"
 # The installers to generate for each app
 installers = ["shell", "powershell", "npm", "homebrew", "msi"]
+# Where a release is published besides GitHub. The npm job needs the
+# repository secret NPM_TOKEN.
+publish-jobs = ["npm"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = [
   "aarch64-apple-darwin",

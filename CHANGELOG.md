@@ -14,6 +14,7 @@ All notable changes to ssm-tui are listed here. The format follows [Keep a Chang
 - **Compare (`C`):** compare an item with another one key by key, in the same account or in another account through another AWS profile. A twin that does not exist can be created as a copy.
 - **Promote:** tick keys in the compare view and put them into the other item (`p`), or replace its whole value (`P`).
 - **Duplicate (`D`):** copy a parameter or a secret to a new name. `Tab` changes the environment in the name.
+- **Install with npm:** `npm install -g ssm-tui`. A release now also publishes the npm package.
 - **Copy menu (`c`):** copy the name, the ARN, the whole value or the value of one key.
 - **Copy view (`z`):** the content alone on the whole screen, to select several lines with the mouse.
 - **Data types:** choose the data type when you add a parameter. The form knows which data types need the Advanced tier and which types they allow.

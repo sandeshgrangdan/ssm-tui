@@ -30,6 +30,12 @@ Windows (PowerShell):
 powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/latest/download/ssm-tui-installer.ps1 | iex"
 ```
 
+With npm (needs [Node.js](https://nodejs.org); downloads the ready-made program for your system):
+
+```bash
+npm install -g ssm-tui
+```
+
 With Cargo (builds from source, needs [Rust](https://www.rust-lang.org/tools/install)):
 
 ```bash
