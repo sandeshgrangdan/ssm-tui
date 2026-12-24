@@ -1,3 +1,4 @@
+use super::status::prod_tag;
 use crate::app::{App, Service};
 use ratatui::{
     prelude::*,
@@ -24,6 +25,13 @@ pub fn render(app: &mut App, f: &mut Frame) {
         ),
         Service::SecretsManager => ("secret", "Copies the value, description, KMS key and tags."),
     };
+
+    // The copy is production when its new name says so: Tab can turn a
+    // dev name into a prod one.
+    let mut title = vec![Span::raw(format!(" + Duplicate {what} "))];
+    if app.is_production(&duplicate.new_name()) {
+        title.extend([prod_tag(), Span::raw(" ")]);
+    }
 
     let screen = f.area();
     let width = 84.min(screen.width);
@@ -61,7 +69,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
             Style::default().fg(Color::Gray),
         )),
         Line::from(Span::styled(
-            "Tab changes the environment in the name: dev → qa → uat → prod.",
+            "Tab changes the environment in the name: dev → qa → uat → prod → dev.",
             Style::default().fg(Color::LightMagenta),
         )),
     ];
@@ -69,7 +77,7 @@ pub fn render(app: &mut App, f: &mut Frame) {
     f.render_widget(
         Paragraph::new(lines).wrap(Wrap { trim: false }).block(
             Block::default()
-                .title(format!(" + Duplicate {what} "))
+                .title(Line::from(title))
                 .title_style(Style::default().bold().fg(name_color))
                 .title_bottom(
                     Line::from(" Tab: next environment   Enter: duplicate   Esc: cancel ")

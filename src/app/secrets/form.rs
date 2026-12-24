@@ -146,6 +146,16 @@ pub struct SecretForm {
     /// The value and description the form started with (edit mode).
     pub original_value: String,
     pub original_description: String,
+    /// The version that `original_value` is, as AWS named it when the value
+    /// was read (edit mode). A save can compare it with the version in AWS,
+    /// to see whether somebody else saved in the meantime.
+    pub version_id: Option<String>,
+    /// After a conflict: what the form now holds of the colleague's change
+    /// and of the edit, as one line. The form shows it, and the next review
+    /// carries it.
+    pub note: Option<String>,
+    /// AWS no longer has the secret (edit mode): a save creates it again.
+    pub gone: bool,
 }
 
 impl SecretForm {
@@ -160,6 +170,9 @@ impl SecretForm {
             focus: Focus::Name,
             original_value: String::new(),
             original_description: String::new(),
+            version_id: None,
+            note: None,
+            gone: false,
         }
     }
 
@@ -185,6 +198,9 @@ impl SecretForm {
             },
             original_value: value.to_string(),
             original_description: description.to_string(),
+            version_id: None,
+            note: None,
+            gone: false,
         }
     }
 
@@ -363,6 +379,33 @@ impl SecretForm {
 
     pub fn description_changed(&self) -> bool {
         self.description.input != self.original_description
+    }
+
+    /// Does the form hold something that closing it would throw away? For a
+    /// new secret anything that was typed, for an edit a changed value or
+    /// description.
+    pub fn has_changes(&self) -> bool {
+        match self.mode {
+            FormMode::Create => {
+                let value_typed = if self.kv_mode {
+                    !self.rows.iter().all(KvRow::is_blank)
+                } else {
+                    !self.plaintext.input.is_empty()
+                };
+                value_typed
+                    || !self.name.input.trim().is_empty()
+                    || !self.description.input.is_empty()
+            }
+            FormMode::Edit => {
+                // What stands in the form of a secret that AWS no longer
+                // has is all there is of it.
+                self.gone
+                    || self.description_changed()
+                    || !self
+                        .value()
+                        .is_ok_and(|value| same_value(&self.original_value, &value))
+            }
+        }
     }
 }
 
@@ -577,6 +620,14 @@ mod tests {
         let mut form = SecretForm::new_create();
         form.toggle_mode().unwrap();
         assert!(form.value().is_err());
+    }
+
+    #[test]
+    fn a_form_has_no_version_until_a_value_is_read_for_it() {
+        // A new secret has no version yet. For an edit, the version is set
+        // by the code that reads the value from AWS.
+        assert_eq!(SecretForm::new_create().version_id, None);
+        assert_eq!(SecretForm::new_edit("s", "", "{}").version_id, None);
     }
 
     #[test]

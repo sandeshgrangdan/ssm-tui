@@ -1,11 +1,14 @@
 // ANCHOR: all
 
 // ANCHOR: tui_imports
-use std::{io, panic};
+use std::{
+    io::{self, Write},
+    panic,
+};
 
 use color_eyre::Result;
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
@@ -16,14 +19,46 @@ pub type CrosstermTerminal = ratatui::Terminal<ratatui::backend::CrosstermBacken
 use crate::{app::App, ui};
 // ANCHOR_END: tui_imports
 
+/// Asks the terminal to hand over pasted text in one piece, or to stop.
+///
+/// With this on (bracketed paste) a paste arrives as one event that holds
+/// the text. Without it the terminal sends the text as key presses, and each
+/// letter would run as a command.
+fn write_paste_mode(out: &mut impl Write, on: bool) -> io::Result<()> {
+    // The terminal library reports pasted text on Unix only. On Windows a
+    // paste arrives as key presses with or without this mode, so the
+    // terminal is left as it is there.
+    if cfg!(windows) {
+        return Ok(());
+    }
+    if on {
+        crossterm::execute!(out, EnableBracketedPaste)
+    } else {
+        crossterm::execute!(out, DisableBracketedPaste)
+    }
+}
+
+/// Gives the mouse and pasted text back to the terminal.
+fn write_release(out: &mut impl Write) {
+    // One at a time: a terminal that refuses one still gets the other.
+    let _ = crossterm::execute!(out, DisableMouseCapture);
+    let _ = write_paste_mode(out, false);
+}
+
+/// Gives the mouse and pasted text back to the terminal: before the editor
+/// starts, at exit and on a crash.
+pub fn release_input() {
+    write_release(&mut io::stdout());
+}
+
 // ANCHOR: tui
 /// Representation of a terminal user interface.
 ///
 /// It is responsible for setting up the terminal,
 /// initializing the interface and handling the draw events.
 pub struct Tui {
-    /// Interface to the Terminal.
-    terminal: DefaultTerminal,
+    /// Interface to the Terminal. Only tests have none: see `headless`.
+    terminal: Option<DefaultTerminal>,
     /// Is the TUI listening to the mouse?
     mouse: bool,
 }
@@ -34,7 +69,21 @@ impl Tui {
     /// Constructs a new instance of [`Tui`].
     pub fn new(terminal: DefaultTerminal) -> Self {
         Self {
-            terminal,
+            terminal: Some(terminal),
+            mouse: false,
+        }
+    }
+
+    /// A `Tui` without a terminal, to test the key handling: nothing is
+    /// drawn and nothing is sent to a terminal.
+    ///
+    /// The editor is still a real program. A test must not send a key that
+    /// starts it: Ctrl-e in the secret form, or Enter in the add form with a
+    /// data type that asks for a value.
+    #[cfg(test)]
+    pub fn headless() -> Self {
+        Self {
+            terminal: None,
             mouse: false,
         }
     }
@@ -54,8 +103,10 @@ impl Tui {
             panic_hook(panic);
         }));
 
-        self.terminal.hide_cursor()?;
-        self.terminal.clear()?;
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.hide_cursor()?;
+            terminal.clear()?;
+        }
         Ok(())
     }
 
@@ -67,7 +118,9 @@ impl Tui {
     /// [`Draw`]: tui::Terminal::draw
     /// [`rendering`]: crate::ui:render
     pub fn draw(&mut self, app: &mut App) -> Result<()> {
-        self.terminal.draw(|frame| ui::render(app, frame))?;
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.draw(|frame| ui::render(app, frame))?;
+        }
         Ok(())
     }
     // ANCHOR_END: tui_draw
@@ -78,6 +131,31 @@ impl Tui {
         app.busy = Some(label.to_string());
         let _ = self.draw(app);
         app.busy = None;
+    }
+
+    /// Throws away what was typed while the key loop waited for AWS: the
+    /// keys, the clicks and pasted text that the terminal kept meanwhile.
+    /// Returns true when Ctrl-c was among them, so that it still counts.
+    pub fn forget_waiting_keys(&mut self) -> bool {
+        use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+
+        // Without a terminal (a test) there is nothing to read.
+        if self.terminal.is_none() {
+            return false;
+        }
+        let mut ctrl_c = false;
+        while event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(key)) => {
+                    ctrl_c |= key.kind == KeyEventKind::Press
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'));
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        ctrl_c
     }
 
     // ANCHOR: tui_exit
@@ -96,7 +174,9 @@ impl Tui {
     /// It disables the raw mode and reverts back the terminal properties.
     pub fn exit(&mut self) -> Result<()> {
         Self::reset()?;
-        self.terminal.show_cursor()?;
+        if let Some(terminal) = self.terminal.as_mut() {
+            terminal.show_cursor()?;
+        }
         Ok(())
     }
 
@@ -107,9 +187,11 @@ impl Tui {
     /// in most terminals, because they send it as arrow keys ("alternate
     /// scroll", asked for here).
     pub fn set_mouse(&mut self, on: bool) {
-        use std::io::Write;
-
         self.mouse = on;
+        if self.terminal.is_none() {
+            return;
+        }
+
         let mut stdout = io::stdout();
         if on {
             let _ = crossterm::execute!(stdout, EnableMouseCapture);
@@ -120,21 +202,86 @@ impl Tui {
         }
     }
 
+    /// Asks the terminal to hand over pasted text in one piece: at the
+    /// start, and again after the editor, which may have changed it.
+    pub fn listen_for_paste(&self) {
+        if self.terminal.is_some() {
+            let _ = write_paste_mode(&mut io::stdout(), true);
+        }
+    }
+
     pub fn init_vim(&mut self) -> Result<()> {
-        // The editor gets the mouse while it is open.
-        let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
+        if self.terminal.is_none() {
+            return Ok(());
+        }
+
+        // The editor gets the mouse and pasted text itself while it is open.
+        release_input();
         ratatui::restore();
 
         Ok(())
     }
 
     pub fn exit_vim(&mut self) -> Result<()> {
-        self.terminal = ratatui::init();
+        if self.terminal.is_none() {
+            return Ok(());
+        }
+
+        self.terminal = Some(ratatui::init());
+        self.listen_for_paste();
         self.set_mouse(self.mouse);
 
         Ok(())
     }
     // ANCHOR_END: tui_exit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Args;
+
+    // The terminal library writes these codes on Unix. On Windows it calls
+    // the console instead, and pasted text is not asked for at all.
+    #[cfg(unix)]
+    #[test]
+    fn pasted_text_is_asked_for_in_one_piece_and_given_back() {
+        let mut sent = vec![];
+        write_paste_mode(&mut sent, true).unwrap();
+        assert_eq!(sent, b"\x1b[?2004h");
+
+        let mut sent = vec![];
+        write_paste_mode(&mut sent, false).unwrap();
+        assert_eq!(sent, b"\x1b[?2004l");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn releasing_gives_back_the_mouse_and_pasted_text() {
+        let mut sent = vec![];
+        write_release(&mut sent);
+        let sent = String::from_utf8(sent).unwrap();
+        assert!(sent.contains("\x1b[?1000l"));
+        assert!(sent.ends_with("\x1b[?2004l"));
+    }
+
+    #[test]
+    fn a_tui_without_a_terminal_draws_and_sends_nothing() {
+        let mut app = App::new(Args::default());
+        let mut tui = Tui::headless();
+
+        tui.draw(&mut app).unwrap();
+        tui.draw_busy(&mut app, "Saving");
+        assert!(app.busy.is_none());
+
+        tui.set_mouse(true);
+        assert!(tui.mouse);
+
+        // Around the editor nothing is sent either, and no terminal is made.
+        tui.init_vim().unwrap();
+        tui.exit_vim().unwrap();
+        assert!(tui.terminal.is_none());
+    }
 }
 
 // ANCHOR_END: all

@@ -4,7 +4,14 @@
 use chrono::{DateTime, Utc};
 use ratatui::{layout::Rect, widgets::ListState};
 
-use crate::app::Service;
+use crate::app::{
+    aws::{parameter_store, secrets_manager},
+    compare::read_found,
+    find::lower,
+    input::user_input::UserInput,
+    save::SaveInput,
+    App, Service,
+};
 
 /// One line of a comparison between two texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +196,9 @@ pub struct HistoryEntry {
     /// Short name of the version: `v12` for a parameter, the start of the
     /// version id for a secret.
     pub label: String,
+    /// The version in full, to ask AWS for it: the number of a parameter
+    /// version, the version id of a secret.
+    pub id: String,
     /// When the version was stored, already formatted. Empty when unknown.
     pub date: String,
     /// Who stored it (parameters only).
@@ -250,6 +260,33 @@ pub fn version_stats(entries: &[HistoryEntry]) -> Vec<Option<(usize, usize)>> {
         .collect()
 }
 
+/// The lines that each version added, removed or changed compared with the
+/// version before it, in lower case, in the order of `entries`. For the
+/// oldest version they are the lines of its value: with it, all of them
+/// came into being. `None` where a value can't be read.
+pub fn changed_lines(entries: &[HistoryEntry]) -> Vec<Option<Vec<String>>> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let new = entry.value.as_ref().ok()?;
+            let Some(older) = entries.get(index + 1) else {
+                return Some(comparable(new).lines().map(lower).collect());
+            };
+            let old = older.value.as_ref().ok()?;
+            Some(
+                diff_lines(&comparable(old), &comparable(new))
+                    .into_iter()
+                    .filter_map(|line| match line {
+                        DiffLine::Added(text) | DiffLine::Removed(text) => Some(lower(&text)),
+                        DiffLine::Same(_) => None,
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 /// Where the chart was drawn last, so that a click finds its version.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChartPlace {
@@ -269,8 +306,22 @@ pub struct ChartPlace {
 pub struct History {
     pub service: Service,
     pub name: String,
-    /// Newest first.
+    /// The versions in the list, newest first: all of them, or with a
+    /// filter those that changed a line with its text.
     pub entries: Vec<HistoryEntry>,
+    /// Every version that AWS keeps, newest first.
+    pub all: Vec<HistoryEntry>,
+    /// For each version in the list, its place in `all`.
+    shown: Vec<usize>,
+    /// Lines added and removed by each version, in the order of `all`.
+    all_stats: Vec<Option<(usize, usize)>>,
+    /// The lines that each version changed, in the order of `all`. Filled
+    /// when the filter is used for the first time.
+    changed: Option<Vec<Option<Vec<String>>>>,
+    /// The text that a version must have changed to stay in the list.
+    pub filter: UserInput,
+    /// The field for that text is open and takes the keys.
+    pub filter_open: bool,
     pub state: ListState,
     pub view: HistoryView,
     /// The cursor is in the content panel (true) or the version list.
@@ -295,10 +346,17 @@ pub struct History {
 
 impl History {
     pub fn new(service: Service, name: &str, entries: Vec<HistoryEntry>) -> Self {
+        let stats = version_stats(&entries);
         let mut history = Self {
             service,
             name: name.to_string(),
-            stats: version_stats(&entries),
+            all: entries.clone(),
+            shown: (0..entries.len()).collect(),
+            all_stats: stats.clone(),
+            changed: None,
+            filter: UserInput::new(),
+            filter_open: false,
+            stats,
             show_chart: true,
             show_details: true,
             chart: ChartPlace::default(),
@@ -365,10 +423,100 @@ impl History {
     }
 
     fn current(&self) -> Option<&HistoryEntry> {
-        self.entries
+        self.all
             .iter()
             .find(|entry| entry.is_current)
-            .or(self.entries.first())
+            .or(self.all.first())
+    }
+
+    /// The text of the filter that is on, or an empty text.
+    pub fn filter_text(&self) -> &str {
+        self.filter.input.trim()
+    }
+
+    /// Is version `index` of the list the oldest one that AWS keeps?
+    pub fn is_oldest(&self, index: usize) -> bool {
+        self.shown
+            .get(index)
+            .is_some_and(|&place| place + 1 == self.all.len())
+    }
+
+    /// The versions whose values could not be read. With a filter on they
+    /// are left out: nobody knows what they changed.
+    pub fn unread(&self) -> usize {
+        self.all.iter().filter(|entry| entry.value.is_err()).count()
+    }
+
+    /// Builds the list again after the filter text changed. Only the
+    /// versions stay that added, removed or changed a line with that text,
+    /// without regard to upper and lower case. The cursor stays on its
+    /// version when that is still listed.
+    pub fn apply_filter(&mut self) {
+        let selected = self
+            .state
+            .selected()
+            .and_then(|i| self.shown.get(i).copied());
+        let text = lower(self.filter_text());
+
+        self.shown = if text.is_empty() {
+            (0..self.all.len()).collect()
+        } else {
+            let all = &self.all;
+            let changed = self.changed.get_or_insert_with(|| changed_lines(all));
+            (0..all.len())
+                .filter(|&place| {
+                    changed[place]
+                        .as_ref()
+                        .is_some_and(|lines| lines.iter().any(|line| line.contains(&text)))
+                })
+                .collect()
+        };
+        self.entries = self.shown.iter().map(|&i| self.all[i].clone()).collect();
+        self.stats = self.shown.iter().map(|&i| self.all_stats[i]).collect();
+
+        let index = selected
+            .and_then(|place| self.shown.iter().position(|&shown| shown == place))
+            .or((!self.shown.is_empty()).then_some(0));
+        self.state = ListState::default().with_selected(index);
+        self.scroll = 0;
+        self.refresh();
+    }
+
+    /// `/`: opens the field for the filter text.
+    pub fn open_filter(&mut self) {
+        self.filter_open = true;
+        self.focus_content = false;
+        self.filter.move_cursor_end();
+    }
+
+    /// Takes the filter off and closes its field. Returns false when no
+    /// filter was on and no field was open.
+    pub fn clear_filter(&mut self) -> bool {
+        let was_on = self.filter_open || !self.filter.input.is_empty();
+        self.filter_open = false;
+        self.filter = UserInput::new();
+        if was_on {
+            self.apply_filter();
+        }
+        was_on
+    }
+
+    /// What the title of the version list says while a filter is on:
+    /// "changed DB_HOST: 3 of 12 versions".
+    pub fn filter_title(&self) -> Option<String> {
+        let text = self.filter_text();
+        (!text.is_empty()).then(|| self.filter_title_with(text))
+    }
+
+    /// The same with `text` in the place of the filter text, for a title
+    /// that has to cut a long one.
+    pub fn filter_title_with(&self, text: &str) -> String {
+        let total = self.all.len();
+        let versions = if total == 1 { "version" } else { "versions" };
+        format!(
+            "changed {text}: {} of {total} {versions}",
+            self.entries.len()
+        )
     }
 
     pub fn select(&mut self, index: usize) {
@@ -425,10 +573,29 @@ impl History {
         self.title = String::new();
 
         let Some(index) = self.state.selected() else {
-            self.note = Some(String::from("No versions found."));
+            self.title = String::from("none");
+            self.note = Some(if self.filter_text().is_empty() {
+                String::from("No versions found.")
+            } else {
+                let mut note = format!(
+                    "No version added, removed or changed a line with `{}`.",
+                    self.filter_text()
+                );
+                match self.unread() {
+                    0 => {}
+                    1 => note.push_str(" 1 version could not be read and is left out."),
+                    unread => note.push_str(&format!(
+                        " {unread} versions could not be read and are left out."
+                    )),
+                }
+                note
+            });
             return;
         };
         let entry = self.entries[index].clone();
+        // The version before it, also when a filter keeps that one out of
+        // the list.
+        let before = self.all.get(self.shown[index] + 1).cloned();
 
         let value = match &entry.value {
             Ok(value) => value.clone(),
@@ -444,7 +611,7 @@ impl History {
                 self.title = entry.label.clone();
                 self.show_value(&value);
             }
-            HistoryView::DiffPrevious => match self.entries.get(index + 1).cloned() {
+            HistoryView::DiffPrevious => match before {
                 None => {
                     self.title = entry.label.clone();
                     self.note = Some(String::from(
@@ -482,6 +649,166 @@ impl History {
                     }
                 }
             }
+        }
+    }
+}
+
+impl App {
+    /// Reads the stored versions of an item of this session's account.
+    async fn read_history(
+        &self,
+        service: Service,
+        name: &str,
+    ) -> Result<Vec<HistoryEntry>, String> {
+        #[cfg(test)]
+        if let Some(crate::app::compare::Access::Fake(fake)) = &self.accounts.here {
+            return fake.history(name);
+        }
+        match service {
+            Service::ParameterStore => match self.ssm_client() {
+                Some(client) => parameter_store::get_parameter_history(&client, name).await,
+                None => Err(String::from("The AWS client is not ready.")),
+            },
+            Service::SecretsManager => match self.sm_client.clone() {
+                Some(client) => secrets_manager::get_secret_history(&client, name).await,
+                None => Err(String::from("The AWS client is not ready.")),
+            },
+        }
+    }
+
+    /// Opens the version history of the selected parameter or secret. On a
+    /// problem nothing opens and a message says why.
+    pub async fn open_history(&mut self) {
+        let Some(name) = self.selected_name() else {
+            self.set_error("Select an item first.");
+            return;
+        };
+        match self.read_history(self.service, &name).await {
+            Ok(entries) => self.history = Some(History::new(self.service, &name, entries)),
+            Err(err) => self.set_error(format!("Could not read the history of `{name}`. {err}")),
+        }
+    }
+
+    /// Reads the versions of the open history view again, after a restore:
+    /// the new version is then on top and selected. The view and what it
+    /// shows or hides stay as they were.
+    pub(crate) async fn reload_history(&mut self) -> Result<(), String> {
+        let Some(old) = self.history.as_ref() else {
+            return Ok(());
+        };
+        let (service, name) = (old.service, old.name.clone());
+        let entries = self.read_history(service, &name).await?;
+        let mut new = History::new(service, &name, entries);
+        if let Some(old) = self.history.as_ref() {
+            new.view = old.view;
+            new.show_chart = old.show_chart;
+            new.show_details = old.show_details;
+            new.filter = old.filter.clone();
+            // The new version on top is selected when the filter lists it.
+            new.apply_filter();
+        }
+        self.history = Some(new);
+        Ok(())
+    }
+
+    /// `R` in the history view: writes the value of the selected version
+    /// again, as a new version. It goes through the review box, which shows
+    /// the current text against the restored one. Nothing is written before
+    /// Enter is pressed there.
+    pub async fn restore_version(&mut self) {
+        if self.refuse_write() {
+            return;
+        }
+        let Some(history) = self.history.as_ref() else {
+            return;
+        };
+        let (service, name) = (history.service, history.name.clone());
+        let Some(entry) = history.selected().cloned() else {
+            self.set_error("There is no version to restore.");
+            return;
+        };
+        if entry.is_current {
+            self.set_error("This is the current version.");
+            return;
+        }
+        let Some(place) = self.place_here(&name) else {
+            self.set_error("The AWS client is not ready.");
+            return;
+        };
+
+        let label = &entry.label;
+        let text = match service {
+            // The history read every version of a parameter with its value.
+            Service::ParameterStore => match &entry.value {
+                Ok(text) => text.clone(),
+                Err(reason) => {
+                    self.set_error(format!(
+                        "{label} can't be read, so it can't be restored. {reason}"
+                    ));
+                    return;
+                }
+            },
+            // AWS removes old versions of a secret that carry no label, so
+            // this one is asked for again by its id.
+            Service::SecretsManager => {
+                match place.access.secret_version(&name, &entry.id, None).await {
+                    Ok(Some(text)) => text,
+                    Ok(None) => {
+                        self.set_error(format!(
+                            "AWS no longer has version {label} of `{name}`. It can't be restored."
+                        ));
+                        return;
+                    }
+                    Err(reason) => {
+                        self.set_error(format!("Could not read version {label}. {reason}"));
+                        return;
+                    }
+                }
+            }
+        };
+
+        // What AWS has now: the restore is compared with it, replaces it
+        // and, for a parameter, keeps its settings.
+        let current = match read_found(&place, service).await {
+            Ok(current) => current,
+            Err(reason) => {
+                self.set_error(reason);
+                return;
+            }
+        };
+        if current.text() == text {
+            self.set_error(format!(
+                "{label} has the same value as the current version. There is nothing to restore."
+            ));
+            return;
+        }
+
+        let (label, done) = match service {
+            Service::ParameterStore => (
+                format!("Restore version {}", entry.id),
+                format!("Restored version {} of `{name}`.", entry.id),
+            ),
+            Service::SecretsManager => (
+                if entry.date.is_empty() {
+                    format!("Restore version {label}")
+                } else {
+                    format!("Restore version {label} ({})", entry.date)
+                },
+                format!("Restored version {label} of `{name}` as a new version."),
+            ),
+        };
+        self.open_review(SaveInput {
+            name,
+            current,
+            new_text: text,
+            new_description: None,
+            label,
+            writer: place.writer(service),
+            production: place.production,
+            on_screen: true,
+        });
+        if let Some(review) = self.review.as_mut() {
+            review.saved = Some(done);
         }
     }
 }
@@ -618,6 +945,7 @@ mod tests {
 
     fn entry(label: &str, value: &str, is_current: bool) -> HistoryEntry {
         HistoryEntry {
+            id: String::new(),
             label: label.to_string(),
             date: String::new(),
             user: None,
@@ -638,6 +966,210 @@ mod tests {
                 entry("v1", "A=1", false),
             ],
         )
+    }
+
+    /// Five versions of a .env text. DB_HOST is there from the start,
+    /// changed in v3 and v5; v4 changed something else.
+    fn hosts() -> History {
+        History::new(
+            Service::ParameterStore,
+            "/app",
+            vec![
+                entry("v5", "DB_HOST=c\nPORT=2\nNEW=1", true),
+                entry("v4", "DB_HOST=b\nPORT=2", false),
+                entry("v3", "DB_HOST=b\nPORT=1", false),
+                entry("v2", "DB_HOST=a\nPORT=1", false),
+                entry("v1", "DB_HOST=a", false),
+            ],
+        )
+    }
+
+    fn labels(history: &History) -> Vec<&str> {
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect()
+    }
+
+    fn filter(history: &mut History, text: &str) {
+        history.filter = UserInput::with_text(text);
+        history.apply_filter();
+    }
+
+    #[test]
+    fn the_filter_keeps_the_versions_that_changed_a_line_with_the_text() {
+        let mut history = hosts();
+        assert_eq!(history.filter_title(), None);
+
+        // Upper and lower case are the same. v1 counts: its value has it.
+        filter(&mut history, "db_host");
+        assert_eq!(labels(&history), ["v5", "v3", "v1"]);
+        assert_eq!(
+            history.filter_title().as_deref(),
+            Some("changed db_host: 3 of 5 versions")
+        );
+        // The numbers of the list and of the chart follow.
+        assert_eq!(history.stats, [Some((2, 1)), Some((1, 1)), None]);
+        assert!(history.is_oldest(2) && !history.is_oldest(1));
+        // Every version is still there for the rest.
+        assert_eq!(history.all.len(), 5);
+
+        // A line that was only removed counts too.
+        let mut history = History::new(
+            Service::ParameterStore,
+            "/app",
+            vec![entry("v2", "A=1", true), entry("v1", "A=1\nOLD=x", false)],
+        );
+        filter(&mut history, "OLD");
+        assert_eq!(labels(&history), ["v2", "v1"]);
+        // A line that stayed the same does not.
+        filter(&mut history, "A=");
+        assert_eq!(labels(&history), ["v1"]);
+        assert_eq!(
+            history.filter_title().as_deref(),
+            Some("changed A=: 1 of 2 versions")
+        );
+    }
+
+    #[test]
+    fn a_filtered_version_is_still_compared_with_the_version_before_it() {
+        let mut history = hosts();
+        filter(&mut history, "DB_HOST");
+        // v5 against v4, which the filter keeps out of the list.
+        assert_eq!(history.state.selected(), Some(0));
+        assert_eq!(history.title, "v4 → v5");
+        assert_eq!(
+            history.content,
+            vec![
+                removed("DB_HOST=b"),
+                added("DB_HOST=c"),
+                same("PORT=2"),
+                added("NEW=1")
+            ]
+        );
+        history.next();
+        assert_eq!(history.title, "v2 → v3");
+        history.next();
+        assert_eq!(history.title, "v1");
+
+        // Compared with current: the current version, also when it is not
+        // in the list.
+        filter(&mut history, "PORT");
+        assert_eq!(labels(&history), ["v4", "v2"]);
+        history.view = HistoryView::DiffCurrent;
+        history.refresh();
+        assert!(
+            history.title.ends_with("→ v5 (current)"),
+            "{}",
+            history.title
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_version_while_the_filter_changes() {
+        let mut history = hosts();
+        history.select(2);
+        filter(&mut history, "DB_HOST");
+        assert_eq!(history.selected().unwrap().label, "v3");
+        // v3 did not change this: the first version of the list is taken.
+        filter(&mut history, "PORT=2");
+        assert_eq!(labels(&history), ["v4"]);
+        assert_eq!(history.selected().unwrap().label, "v4");
+        // Back to all versions, still on the same one.
+        assert!(history.clear_filter());
+        assert_eq!(labels(&history).len(), 5);
+        assert_eq!(history.selected().unwrap().label, "v4");
+        assert!(!history.clear_filter());
+    }
+
+    #[test]
+    fn a_filter_that_no_version_matches_says_so() {
+        let mut history = hosts();
+        filter(&mut history, "nothing like this");
+        assert!(history.entries.is_empty());
+        assert_eq!(history.state.selected(), None);
+        assert_eq!(history.selected().map(|entry| &entry.label), None);
+        assert_eq!(
+            history.note.as_deref(),
+            Some("No version added, removed or changed a line with `nothing like this`.")
+        );
+        assert_eq!(
+            history.filter_title().as_deref(),
+            Some("changed nothing like this: 0 of 5 versions")
+        );
+        // Moving in an empty list does nothing.
+        history.next();
+        history.previous();
+        assert_eq!(history.state.selected(), None);
+    }
+
+    #[test]
+    fn a_version_that_can_not_be_read_is_left_out_and_counted_in_the_note() {
+        let mut unread = entry("v2", "", false);
+        unread.value = Err("AccessDenied".into());
+        let mut history = History::new(
+            Service::SecretsManager,
+            "app/db",
+            vec![entry("v3", "A=1", true), unread, entry("v1", "A=1", false)],
+        );
+        assert_eq!(history.unread(), 1);
+        // v3 can't be compared with v2, and v2 itself can't be read.
+        filter(&mut history, "A=1");
+        assert_eq!(labels(&history), ["v1"]);
+        filter(&mut history, "zzz");
+        assert_eq!(
+            history.note.as_deref(),
+            Some("No version added, removed or changed a line with `zzz`. 1 version could not be read and is left out.")
+        );
+    }
+
+    #[test]
+    fn a_secret_on_one_line_is_looked_at_key_by_key() {
+        let mut history = History::new(
+            Service::SecretsManager,
+            "app/db",
+            vec![
+                entry("b", r#"{"host":"db2","user":"app"}"#, true),
+                entry("a", r#"{"host":"db1","user":"app"}"#, false),
+            ],
+        );
+        filter(&mut history, "user");
+        assert_eq!(labels(&history), ["a"]);
+        filter(&mut history, "host");
+        assert_eq!(labels(&history), ["b", "a"]);
+    }
+
+    #[test]
+    fn opening_the_field_moves_the_keys_to_the_version_list() {
+        let mut history = hosts();
+        history.focus_content = true;
+        history.filter = UserInput::with_text("port");
+        history.filter.character_index = 0;
+        history.open_filter();
+        assert!(history.filter_open && !history.focus_content);
+        assert_eq!(history.filter.character_index, 4);
+        assert_eq!(history.filter_text(), "port");
+    }
+
+    #[tokio::test]
+    async fn a_reload_of_the_view_keeps_the_filter() {
+        use crate::app::compare::fake::{two_accounts, FakeAccount};
+
+        let here = FakeAccount::new("123456789012").with_history("/app", hosts().all);
+        let mut app = App::new(crate::app::Args::default());
+        two_accounts(&mut app, &here, &FakeAccount::new("210987654321"));
+        let mut history = hosts();
+        filter(&mut history, "DB_HOST");
+        history.show_chart = false;
+        app.history = Some(history);
+
+        app.reload_history().await.unwrap();
+        let history = app.history.as_ref().unwrap();
+        assert_eq!(history.filter_text(), "DB_HOST");
+        assert_eq!(labels(history), ["v5", "v3", "v1"]);
+        assert!(!history.show_chart);
+        assert_eq!(history.selected().unwrap().label, "v5");
     }
 
     #[test]
@@ -810,5 +1342,279 @@ mod tests {
         let history = History::new(Service::ParameterStore, "/app", vec![]);
         assert_eq!(history.note.as_deref(), Some("No versions found."));
         assert!(history.selected().is_none());
+    }
+
+    mod restore {
+        use super::super::*;
+        use crate::app::{
+            aws::READ_ONLY,
+            compare::{
+                fake::{two_accounts, FakeAccount},
+                Read,
+            },
+            input::user_input::UserInput,
+            save::{fake::parameter, Current},
+            Args,
+        };
+
+        fn version(label: &str, id: &str, value: &str, is_current: bool) -> HistoryEntry {
+            HistoryEntry {
+                label: label.to_string(),
+                id: id.to_string(),
+                date: String::from("01 Dec 2026 10:00"),
+                user: None,
+                tags: vec![],
+                is_current,
+                details: vec![],
+                value: Ok(value.to_string()),
+            }
+        }
+
+        fn message(app: &App) -> Option<&str> {
+            app.status.as_ref().map(|status| status.text.as_str())
+        }
+
+        /// The history view of the parameter `name` with three versions.
+        /// What is saved into it can be read back.
+        async fn parameter_history(name: &str) -> (App, FakeAccount) {
+            let here = FakeAccount::new("123456789012").with_history(
+                name,
+                vec![
+                    version("v3", "3", "A=1\nB=3", true),
+                    version("v2", "2", "A=1\nB=2", false),
+                    version("v1", "1", "A=1", false),
+                ],
+            );
+            here.put(
+                name,
+                Read::Found(Current::Parameter {
+                    current: CurrentParameter {
+                        description: Some(String::from("kept")),
+                        ..parameter(name, "A=1\nB=3", 3)
+                    },
+                    exists: true,
+                }),
+            );
+            here.takes_writes_for(name);
+            let mut app = App::new(Args::default());
+            app.parameter_stores.items = vec![name.to_string()];
+            app.set_ps_list();
+            app.list_select(0);
+            two_accounts(&mut app, &here, &FakeAccount::new("210987654321"));
+            app.open_history().await;
+            assert_eq!(app.history.as_ref().unwrap().entries.len(), 3);
+            (app, here)
+        }
+
+        use crate::app::aws::parameter_store::CurrentParameter;
+
+        #[tokio::test]
+        async fn an_older_version_goes_through_the_review_and_becomes_a_new_version() {
+            let (mut app, here) = parameter_history("/dev/shop/env").await;
+            app.history.as_mut().unwrap().next();
+            app.restore_version().await;
+
+            let review = app.review.as_ref().unwrap();
+            assert_eq!(review.input.name, "/dev/shop/env");
+            assert_eq!(review.input.label, "Restore version 2");
+            // The current text against the restored one.
+            assert_eq!(review.input.current.text(), "A=1\nB=3");
+            assert_eq!(review.input.new_text, "A=1\nB=2");
+            // The settings are the current ones, read from AWS now.
+            let Current::Parameter { current, exists } = &review.input.current else {
+                panic!("a parameter");
+            };
+            assert!(*exists);
+            assert_eq!(current.version, 3);
+            assert_eq!(current.description.as_deref(), Some("kept"));
+            assert!(review.input.on_screen && !review.needs_name());
+            assert_eq!(here.writer().writes(), 0);
+
+            app.confirm_review().await;
+            assert!(app.review.is_none(), "{:?}", message(&app));
+            assert_eq!(here.writer().calls(), ["check", "write A=1\nB=2"]);
+            assert_eq!(
+                message(&app),
+                Some("Restored version 2 of `/dev/shop/env`. It is version 4 now.")
+            );
+
+            // The history was read again: the new version is on top,
+            // current and selected.
+            let history = app.history.as_ref().unwrap();
+            let labels: Vec<&str> = history
+                .entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect();
+            assert_eq!(labels, ["v4", "v3", "v2", "v1"]);
+            assert!(history.entries[0].is_current && !history.entries[1].is_current);
+            assert_eq!(history.state.selected(), Some(0));
+            assert_eq!(history.entries[0].value.as_deref(), Ok("A=1\nB=2"));
+        }
+
+        #[tokio::test]
+        async fn the_view_and_its_panels_stay_as_they_were_after_a_restore() {
+            let (mut app, _) = parameter_history("/dev/shop/env").await;
+            let history = app.history.as_mut().unwrap();
+            history.next();
+            history.cycle_view();
+            history.show_chart = false;
+            app.restore_version().await;
+            app.confirm_review().await;
+            let history = app.history.as_ref().unwrap();
+            assert_eq!(history.view, HistoryView::DiffCurrent);
+            assert!(!history.show_chart && history.show_details);
+        }
+
+        #[tokio::test]
+        async fn the_current_version_and_one_with_the_same_value_are_not_restored() {
+            let (mut app, here) = parameter_history("/dev/shop/env").await;
+            app.restore_version().await;
+            assert!(app.review.is_none());
+            assert_eq!(message(&app), Some("This is the current version."));
+            // Nothing was read for it.
+            assert_eq!(here.calls(), ["history /dev/shop/env"]);
+
+            // A colleague saved the value of v2 since the view was opened.
+            here.writer().colleague_saves("A=1\nB=2", "leo");
+            app.history.as_mut().unwrap().next();
+            app.status = None;
+            app.restore_version().await;
+            assert!(app.review.is_none());
+            assert_eq!(
+                message(&app),
+                Some("v2 has the same value as the current version. There is nothing to restore.")
+            );
+            assert_eq!(here.writer().writes(), 0);
+        }
+
+        #[tokio::test]
+        async fn read_only_mode_restores_nothing_and_reads_nothing() {
+            let (mut app, here) = parameter_history("/dev/shop/env").await;
+            app.session.read_only = true;
+            app.history.as_mut().unwrap().next();
+            app.restore_version().await;
+            assert!(app.review.is_none());
+            assert_eq!(message(&app), Some(READ_ONLY));
+            assert_eq!(here.calls(), ["history /dev/shop/env"]);
+        }
+
+        #[tokio::test]
+        async fn a_restore_in_production_asks_for_the_name() {
+            let (mut app, here) = parameter_history("/prod/shop/env").await;
+            app.history.as_mut().unwrap().next();
+            app.restore_version().await;
+            assert!(app.review.as_ref().unwrap().needs_name());
+            app.confirm_review().await;
+            assert_eq!(here.writer().writes(), 0);
+            app.review.as_mut().unwrap().typed = UserInput::with_text("/prod/shop/env");
+            app.confirm_review().await;
+            assert_eq!(here.writer().item().unwrap().text, "A=1\nB=2");
+        }
+
+        #[tokio::test]
+        async fn a_colleague_who_saved_since_is_shown_before_the_restore_writes() {
+            let (mut app, here) = parameter_history("/dev/shop/env").await;
+            app.history.as_mut().unwrap().next();
+            app.restore_version().await;
+            here.writer().colleague_saves("A=1\nB=3\nC=9", "leo");
+            app.confirm_review().await;
+            assert!(app.review.as_ref().unwrap().conflict.is_some());
+            assert_eq!(here.writer().writes(), 0);
+        }
+
+        #[tokio::test]
+        async fn a_version_that_could_not_be_read_is_not_restored() {
+            let (mut app, _) = parameter_history("/dev/shop/env").await;
+            let history = app.history.as_mut().unwrap();
+            history.entries[1].value = Err(String::from("AccessDeniedException"));
+            history.next();
+            app.restore_version().await;
+            assert!(app.review.is_none());
+            assert_eq!(
+                message(&app),
+                Some("v2 can't be read, so it can't be restored. AccessDeniedException")
+            );
+        }
+
+        /// The history view of a secret with a current and an older version.
+        async fn secret_history(here: FakeAccount) -> (App, FakeAccount) {
+            let name = "dev/shop/db";
+            let here = here
+                .with_secret(name, "{\"password\":\"new\"}")
+                .with_history(
+                    name,
+                    vec![
+                        version("1", "1", "{\"password\":\"new\"}", true),
+                        version(
+                            "0a1b2c3d",
+                            "0a1b2c3d-1111-2222",
+                            "{\"password\":\"old\"}",
+                            false,
+                        ),
+                    ],
+                );
+            here.takes_writes_for(name);
+            let mut app = App::new(Args::default());
+            app.service = Service::SecretsManager;
+            app.secrets
+                .set_entries(vec![crate::app::secrets::SecretEntry {
+                    name: name.to_string(),
+                    ..Default::default()
+                }]);
+            app.secrets.apply_filter("");
+            app.list_select(0);
+            two_accounts(&mut app, &here, &FakeAccount::new("210987654321"));
+            app.open_history().await;
+            app.history.as_mut().unwrap().next();
+            (app, here)
+        }
+
+        #[tokio::test]
+        async fn an_older_version_of_a_secret_is_read_by_its_id_and_restored() {
+            let here = FakeAccount::new("123456789012").with_version(
+                "dev/shop/db",
+                "0a1b2c3d-1111-2222",
+                "{\"password\":\"old\"}",
+            );
+            let (mut app, here) = secret_history(here).await;
+            app.restore_version().await;
+
+            assert!(here
+                .calls()
+                .contains(&String::from("version 0a1b2c3d-1111-2222 of dev/shop/db")));
+            let review = app.review.as_ref().unwrap();
+            assert_eq!(
+                review.input.label,
+                "Restore version 0a1b2c3d (01 Dec 2026 10:00)"
+            );
+            assert_eq!(review.input.current.text(), "{\"password\":\"new\"}");
+            assert_eq!(review.input.new_text, "{\"password\":\"old\"}");
+            // The description is left alone.
+            assert_eq!(review.input.new_description, None);
+
+            app.confirm_review().await;
+            assert!(app.review.is_none(), "{:?}", message(&app));
+            assert_eq!(here.writer().item().unwrap().text, "{\"password\":\"old\"}");
+            assert_eq!(
+                message(&app),
+                Some("Restored version 0a1b2c3d of `dev/shop/db` as a new version.")
+            );
+            assert!(app.history.as_ref().unwrap().entries[0].is_current);
+            assert_eq!(app.history.as_ref().unwrap().entries.len(), 3);
+        }
+
+        #[tokio::test]
+        async fn a_version_that_aws_no_longer_has_is_said_so() {
+            // The history still lists it, but AWS removed it since.
+            let (mut app, here) = secret_history(FakeAccount::new("123456789012")).await;
+            app.restore_version().await;
+            assert!(app.review.is_none());
+            assert_eq!(
+                message(&app),
+                Some("AWS no longer has version 0a1b2c3d of `dev/shop/db`. It can't be restored.")
+            );
+            assert_eq!(here.writer().writes(), 0);
+        }
     }
 }

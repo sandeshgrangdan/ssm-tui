@@ -5,10 +5,16 @@ edition = "2021"
 
 # Github Repo
 authors = ["Sandesh Grangdan<sandesht801@gmail.com>"]
-description = "A TUI for AWS SSM Parameter Store and Secrets Manager"
+description = "A terminal UI for AWS Parameter Store and Secrets Manager: edit with a review, see the history, compare and promote between environments"
 repository = "https://github.com/sandeshgrangdan/ssm-tui"
 homepage = "https://github.com/sandeshgrangdan/ssm-tui"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["aws", "ssm", "secrets-manager", "parameter-store", "tui"]
+categories = ["command-line-utilities"]
+# Not needed to build the crate: the stand-in for AWS and the demo recorder,
+# the picture of the README, the CI files and the developer's shortcuts.
+exclude = ["demo/", "docs/demo.gif", ".github/", "Makefile", ".pre-commit-config.yaml"]
 
 [package.metadata.wix]
 upgrade-guid = "9A0A9FB4-1F65-4836-BB44-0C5C053F5971"
@@ -22,6 +28,7 @@ eula = false
 aws-config = "1.5.13"
 aws-sdk-secretsmanager = "1.132.0"
 aws-sdk-ssm = "1.59.0"
+aws-sdk-sts = { version = "1.133.0", default-features = false }
 chrono = "0.4.38"
 clap = { version = "4.5.16", features = ["derive"] }
 color-eyre = "0.6.3"

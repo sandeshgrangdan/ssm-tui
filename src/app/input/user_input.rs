@@ -65,6 +65,15 @@ impl UserInput {
         self.move_cursor_right();
     }
 
+    /// Puts `text` in at the cursor in one step, as when it is pasted, and
+    /// leaves the cursor after it.
+    pub fn insert_text(&mut self, text: &str) {
+        self.character_index = self.clamp_cursor(self.character_index);
+        let index = self.byte_index();
+        self.input.insert_str(index, text);
+        self.character_index += text.chars().count();
+    }
+
     /// Returns the byte index based on the character position.
     ///
     /// Since each character in a string can be contain multiple bytes, it's necessary to calculate
@@ -111,5 +120,45 @@ impl UserInput {
         // self.messages.push(self.input.clone());
         self.input.clear();
         self.reset_cursor();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_inserted_at_the_cursor_and_the_cursor_ends_after_it() {
+        let mut input = UserInput::with_text("/qa/env");
+        input.character_index = 4;
+        input.insert_text("app/");
+        assert_eq!(input.input, "/qa/app/env");
+        assert_eq!(input.character_index, 8);
+
+        // Typing goes on right after the inserted text.
+        input.enter_char('x');
+        assert_eq!(input.input, "/qa/app/xenv");
+    }
+
+    #[test]
+    fn inserted_text_counts_characters_not_bytes() {
+        let mut input = UserInput::with_text("é");
+        input.insert_text("ñö");
+        assert_eq!(input.input, "éñö");
+        assert_eq!(input.character_index, 3);
+
+        input.move_cursor_home();
+        input.insert_text("→");
+        assert_eq!(input.input, "→éñö");
+        assert_eq!(input.character_index, 1);
+    }
+
+    #[test]
+    fn a_cursor_past_the_end_inserts_at_the_end() {
+        let mut input = UserInput::with_text("ab");
+        input.character_index = 9;
+        input.insert_text("cd");
+        assert_eq!(input.input, "abcd");
+        assert_eq!(input.character_index, 4);
     }
 }

@@ -1,3 +1,9 @@
+use super::{
+    matches::{
+        find_places, mark_places, match_title, render_scroll_bar, settle, value_footer, value_title,
+    },
+    wrap::wrap_lines,
+};
 use crate::app::{
     secrets::{form::parse_kv, SecretValue},
     App, SelectedTab,
@@ -5,9 +11,7 @@ use crate::app::{
 use ratatui::{
     prelude::*,
     style::{Color, Style},
-    widgets::{
-        Block, BorderType, Borders, Padding, Paragraph, Scrollbar, ScrollbarOrientation, Wrap,
-    },
+    widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 
 /// The key/value table shown for a secret whose value is a JSON object.
@@ -66,6 +70,9 @@ fn hidden_lines() -> Vec<Line<'static>> {
     ]
 }
 
+/// The rows at the top of the key/value table that are not the value.
+const TABLE_HEAD: usize = 2;
+
 /// The lines to show for a retrieved value, and the name of the view used.
 fn value_lines(value: &SecretValue, plaintext_view: bool) -> (Vec<Line<'static>>, &'static str) {
     if !plaintext_view && !value.is_binary {
@@ -77,10 +84,12 @@ fn value_lines(value: &SecretValue, plaintext_view: bool) -> (Vec<Line<'static>>
             return (key_value_lines(&pairs), "Key/value");
         }
     }
+    // A tab is not one column on screen: drawn as it is, it would push
+    // the border of the panel out of place.
     let lines = value
         .text
         .lines()
-        .map(|line| Line::from(line.to_string()))
+        .map(|line| Line::from(line.replace('\t', "    ")))
         .collect();
     (lines, "Plaintext")
 }
@@ -97,7 +106,10 @@ pub fn render_details(app: &mut App, f: &mut Frame, layout: Rect) {
         .cloned()
         .unwrap_or_else(|| String::from("No data found"));
 
-    let (lines, view, stage) = match app.secrets.selected_value() {
+    let filter = app.filter_text().to_string();
+    // A value that is hidden stays hidden: the filter text is looked for
+    // only in a value that is on screen.
+    let (lines, view, stage, places) = match app.secrets.selected_value() {
         Some(value) => {
             let (lines, view) = value_lines(value, app.secrets.plaintext_view);
             let stage = value
@@ -105,46 +117,64 @@ pub fn render_details(app: &mut App, f: &mut Frame, layout: Rect) {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| String::from("AWSCURRENT"));
-            (lines, view, stage)
+            let places = if value.is_binary {
+                vec![]
+            } else {
+                let head = if view == "Key/value" { TABLE_HEAD } else { 0 };
+                find_places(&lines, head, &filter)
+            };
+            (lines, view, stage, places)
         }
-        None => (hidden_lines(), "Hidden", String::from("Secret value")),
+        None => (
+            hidden_lines(),
+            "Hidden",
+            String::from("Secret value"),
+            vec![],
+        ),
     };
 
-    app.details_lines = lines.len();
-    app.vertical_scroll_state = app.vertical_scroll_state.content_length(lines.len());
+    // Inside the border and one column of air on each side.
+    let width = layout.width.saturating_sub(4);
+    settle(app, &lines, &places, width);
+    // Broken into rows here and not by the widget, which would cut a URL
+    // in the middle of a word.
+    let lines = wrap_lines(
+        &mark_places(lines, &places, Some(app.value_match)),
+        width as usize,
+    );
+
+    let production = app.secrets.selected_name().is_some() && app.is_production(&name);
+    let view = Line::from(format!(" {view} "))
+        .right_aligned()
+        .fg(Color::LightMagenta);
+    let matches = match_title(app);
+    let mut right = vec![&view];
+    right.extend(matches.iter());
+    let title = value_title(&stage, &name, production, layout.width, &right);
+    let (footer_left, footer_right) = value_footer(app, layout.width);
+
+    let mut block = Block::default()
+        .title(title.fg(Color::Yellow))
+        .title(view)
+        .title_bottom(footer_left)
+        .title_bottom(footer_right)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border_style)
+        .padding(Padding::new(1, 1, 0, 1));
+    if let Some(matches) = matches {
+        block = block.title(matches);
+    }
 
     f.render_widget(
         Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
             .scroll((app.vertical_scroll as u16, 0))
-            .block(
-                Block::default()
-                    .title(
-                        Line::from(format!(" {stage} - [{name}] "))
-                            .left_aligned()
-                            .fg(Color::Yellow),
-                    )
-                    .title(
-                        Line::from(format!(" {view} "))
-                            .right_aligned()
-                            .fg(Color::LightMagenta),
-                    )
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(border_style)
-                    .padding(Padding::new(1, 1, 0, 1)),
-            )
+            .block(block)
             .style(Style::default().fg(Color::LightCyan)),
         layout,
     );
 
-    f.render_stateful_widget(
-        Scrollbar::new(ScrollbarOrientation::VerticalRight)
-            .begin_symbol(Some("↑"))
-            .end_symbol(Some("↓")),
-        layout,
-        &mut app.vertical_scroll_state,
-    );
+    render_scroll_bar(app, f, layout);
 }
 
 #[cfg(test)]

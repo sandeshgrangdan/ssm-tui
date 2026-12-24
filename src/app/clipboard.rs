@@ -99,6 +99,7 @@ pub fn osc52(text: &str) -> String {
 }
 
 /// Copies `text` to the clipboard.
+#[cfg(not(test))]
 pub fn copy(text: &str) -> io::Result<Method> {
     let has_env = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
 
@@ -112,6 +113,21 @@ pub fn copy(text: &str) -> io::Result<Method> {
     stdout.write_all(osc52(text).as_bytes())?;
     stdout.flush()?;
     Ok(Method::Terminal)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the running test copied, oldest first.
+    pub static COPIED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(vec![]) };
+}
+
+/// In a test nothing is copied for real: a test must not replace what the
+/// developer has on the clipboard. The text is kept in `COPIED` to look at.
+#[cfg(test)]
+pub fn copy(text: &str) -> io::Result<Method> {
+    COPIED.with(|copied| copied.borrow_mut().push(text.to_string()));
+    Ok(Method::Program("test"))
 }
 
 #[cfg(test)]
@@ -165,5 +181,13 @@ mod tests {
     #[test]
     fn a_missing_program_is_reported_as_not_run() {
         assert!(!run("ssm-tui-no-such-clipboard-program", &[], "text"));
+    }
+
+    #[test]
+    fn a_test_keeps_what_it_copies_instead_of_using_the_clipboard() {
+        COPIED.with(|copied| copied.borrow_mut().clear());
+        assert_eq!(copy("A=1").unwrap(), Method::Program("test"));
+        copy("B=2").unwrap();
+        COPIED.with(|copied| assert_eq!(*copied.borrow(), ["A=1", "B=2"]));
     }
 }

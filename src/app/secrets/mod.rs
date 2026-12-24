@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use aws_sdk_secretsmanager::primitives::DateTime;
 use ratatui::widgets::ListState;
 
+use crate::app::find::{lower, sort_names, Inputs, Sort};
 use crate::app::input::user_input::UserInput;
 
 pub mod form;
@@ -20,7 +21,9 @@ pub struct SecretEntry {
     pub created_date: Option<DateTime>,
     pub last_changed_date: Option<DateTime>,
     pub last_accessed_date: Option<DateTime>,
-    /// Set while the secret is scheduled for deletion.
+    /// Set while the secret is scheduled for deletion: the moment the
+    /// deletion was asked for. It is not the day the secret goes, which is
+    /// 7 to 30 days later.
     pub deleted_date: Option<DateTime>,
     pub tags: Vec<(String, String)>,
 }
@@ -78,6 +81,10 @@ pub struct SecretsState {
     pub display_items: Vec<String>,
     pub state: ListState,
     pub list_title: String,
+    /// The order of `display_items`.
+    pub sort: Sort,
+    /// What `display_items` was last built from: see `apply_filter`.
+    pub built: Option<(u64, usize)>,
     /// Values retrieved so far, by secret name. A secret that is not in this
     /// map is shown as hidden.
     pub values: HashMap<String, SecretValue>,
@@ -101,6 +108,8 @@ impl SecretsState {
             display_items: vec![],
             state: ListState::default(),
             list_title: String::from("All"),
+            sort: Sort::default(),
+            built: None,
             values: HashMap::new(),
             plaintext_view: false,
             form: None,
@@ -149,14 +158,38 @@ impl SecretsState {
         self.selected_name().and_then(|name| self.values.get(name))
     }
 
-    /// Replaces the whole list, keeping it sorted by name. Cached values of
-    /// secrets that no longer exist are dropped.
-    pub fn set_entries(&mut self, mut entries: Vec<SecretEntry>) {
+    /// Replaces the whole list, keeping it sorted by name.
+    ///
+    /// A value in memory is dropped, so that it shows as hidden again, when
+    /// its secret is gone or changed since the list was read last: its last
+    /// changed date moved, or it is now scheduled for deletion. The value in
+    /// memory may then not be the value in AWS any more.
+    ///
+    /// Returns the names of the changed secrets whose value was dropped.
+    pub fn set_entries(&mut self, mut entries: Vec<SecretEntry>) -> Vec<String> {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        self.values
-            .retain(|name, _| entries.iter().any(|entry| &entry.name == name));
+
+        let before = &self.entries;
+        let mut changed = vec![];
+        self.values.retain(|name, _| {
+            let Some(now) = entries.iter().find(|entry| &entry.name == name) else {
+                return false;
+            };
+            let same = now.deleted_date.is_none()
+                && before
+                    .iter()
+                    .find(|entry| &entry.name == name)
+                    .is_some_and(|was| was.last_changed_date == now.last_changed_date);
+            if !same {
+                changed.push(name.clone());
+            }
+            same
+        });
+        changed.sort();
+
         self.entries = entries;
         self.loaded = true;
+        changed
     }
 
     /// Adds a secret, or replaces the one with the same name.
@@ -175,28 +208,43 @@ impl SecretsState {
         self.values.remove(name);
     }
 
-    /// Rebuilds `display_items` from the search text. A secret matches on its
-    /// name, description, tags, or on a value that was already retrieved.
-    pub fn apply_filter(&mut self, query: &str) {
-        let query = query.trim().to_lowercase();
+    /// What `display_items` depends on, as one mark: the filter, the order
+    /// and the data that the two look at.
+    fn inputs(&self, query: &str) -> (u64, usize) {
+        let newest = self.sort == Sort::Newest;
+        let mut inputs = Inputs::default();
+        inputs.add(query).add(newest).add(self.entries.len());
+        for entry in &self.entries {
+            inputs.add(&entry.name);
+            if newest {
+                inputs.add(entry.last_changed_date.map(|date| date.secs()));
+            }
+            if !query.is_empty() {
+                inputs.add(&entry.description).add(&entry.tags);
+                inputs.add(self.values.get(&entry.name).map(|value| &value.text));
+            }
+        }
+        inputs.mark(self.display_items.len())
+    }
 
-        if query.is_empty() {
-            self.list_title = String::from("All");
-            self.display_items = self.entries.iter().map(|e| e.name.clone()).collect();
-        } else {
-            self.list_title = query.clone();
-            self.display_items = self
-                .entries
-                .iter()
-                .filter(|entry| {
-                    let has = |text: &str| text.to_lowercase().contains(&query);
-                    has(&entry.name)
-                        || entry.description.as_deref().is_some_and(has)
-                        || entry.tags.iter().any(|(k, v)| has(k) || has(v))
-                        || self.values.get(&entry.name).is_some_and(|v| has(&v.text))
-                })
-                .map(|entry| entry.name.clone())
-                .collect();
+    /// Brings `display_items` up to date with the search text and the
+    /// order. A secret matches on its name, description, tags, or on a
+    /// value that was already retrieved.
+    ///
+    /// The secret that is selected stays selected, also when the order
+    /// moves it to another row: a key must never act on a secret that slid
+    /// under the cursor. When nothing that the list is built from changed,
+    /// the list is left as it is, so the main loop can call this on every
+    /// pass.
+    pub fn apply_filter(&mut self, query: &str) {
+        let query = lower(query.trim());
+        if self.built != Some(self.inputs(&query)) {
+            let selected = self.selected_name().cloned();
+            self.build(&query);
+            if let Some(name) = selected {
+                self.select_by_name(&name);
+            }
+            self.built = Some(self.inputs(&query));
         }
 
         // Keep the selection inside the (possibly shorter) list.
@@ -206,6 +254,55 @@ impl SecretsState {
                 self.state.select(Some(self.display_items.len() - 1))
             }
             _ => {}
+        }
+    }
+
+    /// Builds `display_items` from `query`, which is in lower case.
+    fn build(&mut self, query: &str) {
+        if query.is_empty() {
+            self.list_title = String::from("All");
+            self.display_items = self.entries.iter().map(|e| e.name.clone()).collect();
+        } else {
+            self.list_title = query.to_string();
+            self.display_items = self
+                .entries
+                .iter()
+                .filter(|entry| {
+                    let has = |text: &str| lower(text).contains(query);
+                    has(&entry.name)
+                        || entry.description.as_deref().is_some_and(has)
+                        || entry.tags.iter().any(|(k, v)| has(k) || has(v))
+                        || self.values.get(&entry.name).is_some_and(|v| has(&v.text))
+                })
+                .map(|entry| entry.name.clone())
+                .collect();
+        }
+
+        // The entries are kept in the order of their names.
+        if self.sort == Sort::Newest {
+            let changed: HashMap<&str, i64> = self
+                .entries
+                .iter()
+                .filter_map(|entry| Some((entry.name.as_str(), entry.last_changed_date?.secs())))
+                .collect();
+            sort_names(&mut self.display_items, self.sort, |name| {
+                changed.get(name).copied()
+            });
+        }
+    }
+
+    /// After `source` was duplicated to `name`: the value of the copy is
+    /// kept, and so shown, only when the original was on screen. A value
+    /// that was dots stays dots under its new name.
+    pub fn keep_copy_value(&mut self, source: &str, name: &str, text: String) {
+        if self.values.contains_key(source) {
+            self.values.insert(
+                name.to_string(),
+                SecretValue {
+                    text,
+                    ..SecretValue::default()
+                },
+            );
         }
     }
 
@@ -236,6 +333,25 @@ mod tests {
             entry("prod/api", Some("Payment gateway token")),
         ]);
         state
+    }
+
+    #[test]
+    fn the_copy_of_a_secret_is_shown_only_when_the_original_was() {
+        // Never shown: the copy stays hidden too.
+        let mut state = state();
+        state.keep_copy_value("dev/api", "qa/api", String::from("token-1"));
+        assert!(!state.values.contains_key("qa/api"));
+
+        // On screen: the copy is the same text, so it is shown as well.
+        state.values.insert(
+            String::from("dev/api"),
+            SecretValue {
+                text: String::from("token-1"),
+                ..SecretValue::default()
+            },
+        );
+        state.keep_copy_value("dev/api", "qa/api", String::from("token-1"));
+        assert_eq!(state.values["qa/api"].text, "token-1");
     }
 
     #[test]
@@ -319,6 +435,78 @@ mod tests {
             .insert("dev/api".into(), SecretValue::default());
         state.remove_entry("dev/api");
         assert!(state.entry("dev/api").is_none());
+        assert!(state.values.is_empty());
+    }
+
+    /// A secret that was changed last at `changed`, with its value in
+    /// memory or not.
+    fn dated(name: &str, changed: i64) -> SecretEntry {
+        SecretEntry {
+            last_changed_date: Some(DateTime::from_secs(changed)),
+            ..entry(name, None)
+        }
+    }
+
+    fn with_values(entries: Vec<SecretEntry>) -> SecretsState {
+        let mut state = SecretsState::new();
+        for entry in &entries {
+            state
+                .values
+                .insert(entry.name.clone(), SecretValue::default());
+        }
+        state.entries = entries;
+        state
+    }
+
+    #[test]
+    fn a_reload_keeps_the_value_of_a_secret_that_did_not_change() {
+        let mut state = with_values(vec![dated("dev/api", 100), dated("prod/db", 100)]);
+        let dropped = state.set_entries(vec![dated("prod/db", 100), dated("dev/api", 100)]);
+        assert!(dropped.is_empty());
+        assert_eq!(state.values.len(), 2);
+    }
+
+    #[test]
+    fn a_reload_drops_the_value_of_a_secret_whose_last_change_moved() {
+        let mut state = with_values(vec![
+            dated("dev/api", 100),
+            dated("prod/api", 100),
+            dated("prod/db", 100),
+        ]);
+        let dropped = state.set_entries(vec![
+            dated("dev/api", 100),
+            dated("prod/api", 101),
+            dated("prod/db", 300),
+        ]);
+        // The names come back in order, for the message.
+        assert_eq!(dropped, ["prod/api", "prod/db"]);
+        assert_eq!(state.values.keys().collect::<Vec<_>>(), ["dev/api"]);
+        // Hidden again, as before `v` was pressed.
+        state.apply_filter("");
+        state.select_by_name("prod/db");
+        assert!(state.selected_value().is_none());
+    }
+
+    #[test]
+    fn a_reload_drops_the_value_of_a_secret_that_is_gone_or_being_deleted() {
+        let mut state = with_values(vec![dated("dev/api", 100), dated("prod/db", 100)]);
+        let mut deleted = dated("prod/db", 100);
+        deleted.deleted_date = Some(DateTime::from_secs(200));
+
+        let dropped = state.set_entries(vec![deleted]);
+        // `dev/api` is gone: there is nothing left to say about it.
+        assert_eq!(dropped, ["prod/db"]);
+        assert!(state.values.is_empty());
+    }
+
+    #[test]
+    fn a_value_is_dropped_when_it_is_not_known_what_it_was_read_from() {
+        // The list had no entry for it, so nothing says that it is current.
+        let mut state = SecretsState::new();
+        state
+            .values
+            .insert("dev/api".into(), SecretValue::default());
+        assert_eq!(state.set_entries(vec![dated("dev/api", 100)]), ["dev/api"]);
         assert!(state.values.is_empty());
     }
 

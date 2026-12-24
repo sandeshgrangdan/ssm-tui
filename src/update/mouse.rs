@@ -25,6 +25,27 @@ pub fn update(app: &mut App, event: MouseEvent) {
         return;
     }
 
+    // The wheel scrolls the changes of a save that waits for a look.
+    if let Some(review) = app.review.as_mut() {
+        match event.kind {
+            MouseEventKind::ScrollDown => review.scroll_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => review.scroll_by(-WHEEL_LINES),
+            _ => {}
+        }
+        return;
+    }
+
+    // In the compare view the wheel moves through the keys, or scrolls the
+    // lines.
+    if let Some(comparison) = app.comparison.as_mut() {
+        match event.kind {
+            MouseEventKind::ScrollDown => comparison.move_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => comparison.move_by(-WHEEL_LINES),
+            _ => {}
+        }
+        return;
+    }
+
     // In the history view the wheel scrolls the changes, or moves through
     // the versions when the pointer is over the version list.
     if let Some(history) = app.history.as_mut() {
@@ -203,6 +224,7 @@ mod tests {
         use crate::app::history::{History, HistoryEntry};
 
         let entry = |label: &str, value: &str| HistoryEntry {
+            id: String::new(),
             label: label.to_string(),
             date: String::new(),
             user: None,
@@ -281,5 +303,52 @@ mod tests {
         );
         assert_eq!(app.vertical_scroll, 0);
         assert!(app.selected_ps_name().is_none());
+    }
+
+    #[test]
+    fn mouse_is_ignored_while_the_copy_menu_is_open() {
+        let mut app = app();
+        app.list_select(1);
+        app.open_copy_menu();
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 15));
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 15));
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 13),
+        );
+        assert_eq!(app.selected_ps_name().unwrap(), "/param/1");
+        assert_eq!(app.vertical_scroll, 0);
+        assert!(app.copy_menu.is_some());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_changes_of_a_save_that_waits_and_nothing_under_it() {
+        use crate::app::save::{
+            fake::{edit, FakeAws},
+            Review,
+        };
+
+        let mut app = app();
+        app.list_select(2);
+        let fake = FakeAws::holding("A=1", 3);
+        let mut review = Review::new(edit(&fake, "/param/2", "A=1", 3, "A=2"));
+        review.max_scroll = 10;
+        app.review = Some(review);
+
+        // Over the list, over the details: it is always the box that scrolls.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 12));
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 12));
+        assert_eq!(app.review.as_ref().unwrap().scroll, 6);
+        update(&mut app, mouse(MouseEventKind::ScrollUp, 50, 12));
+        assert_eq!(app.review.as_ref().unwrap().scroll, 3);
+        assert_eq!(app.parameter_stores.state.selected(), Some(2));
+        assert_eq!(app.vertical_scroll, 0);
+
+        // A click selects nothing under the box.
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 10),
+        );
+        assert_eq!(app.parameter_stores.state.selected(), Some(2));
     }
 }

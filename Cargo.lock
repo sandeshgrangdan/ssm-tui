@@ -2078,6 +2078,7 @@ dependencies = [
  "aws-config",
  "aws-sdk-secretsmanager",
  "aws-sdk-ssm",
+ "aws-sdk-sts",
  "chrono",
  "clap",
  "color-eyre",

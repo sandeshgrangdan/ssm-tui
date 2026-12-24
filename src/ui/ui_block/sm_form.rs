@@ -10,6 +10,7 @@ use ratatui::{
 };
 
 use super::help::popup_area;
+use super::status::wrap_text;
 
 const FOCUSED: Color = Color::LightRed;
 const NORMAL: Color = Color::Gray;
@@ -174,6 +175,31 @@ fn plaintext_value(f: &mut Frame, inner: Rect, form: &SecretForm) -> Option<Posi
     (form.focus == Focus::Plaintext).then(|| Position::new(inner.x + 2 + column as u16, inner.y))
 }
 
+/// The keys of the form, as rows of at most `width` columns. A key with
+/// what it does is never broken over two rows, and none is cut at the edge.
+fn hint_rows(pairs: &[(&'static str, &'static str)], width: usize) -> Vec<Line<'static>> {
+    const GAP: usize = 3;
+    let key = Style::default().fg(Color::LightCyan);
+    let mut rows: Vec<Vec<Span>> = vec![vec![]];
+    let mut used = 0;
+    for (keys, action) in pairs {
+        let length = Line::from(format!("{keys} {action}")).width();
+        if used > 0 && used + GAP + length > width {
+            rows.push(vec![]);
+            used = 0;
+        }
+        let row = rows.last_mut().expect("there is always a row");
+        if used > 0 {
+            row.push(Span::raw(" ".repeat(GAP)));
+            used += GAP;
+        }
+        row.push(Span::styled(*keys, key));
+        row.push(Span::raw(format!(" {action}")));
+        used += length;
+    }
+    rows.into_iter().map(Line::from).collect()
+}
+
 pub fn render(app: &mut App, f: &mut Frame) {
     let Some(form) = app.secrets.form.as_ref() else {
         return;
@@ -182,13 +208,50 @@ pub fn render(app: &mut App, f: &mut Frame) {
     let area = popup_area(f.area(), 80, 80);
     f.render_widget(Clear, area);
 
-    let [name_area, description_area, value_area, hint_area] = Layout::vertical([
+    let hints = hint_rows(
+        &[
+            // A changed secret is shown in the review box first.
+            (
+                "Ctrl-s",
+                if form.mode == FormMode::Edit {
+                    "review"
+                } else {
+                    "save"
+                },
+            ),
+            ("Tab/↓/Enter", "next field"),
+            ("Shift-Tab/↑", "previous field"),
+            ("Esc", "cancel"),
+            ("Ctrl-n", "add row"),
+            ("Ctrl-x", "remove row"),
+            ("Ctrl-p", "key/value ⇄ plaintext"),
+            ("Ctrl-e", "open in $EDITOR"),
+        ],
+        area.width.saturating_sub(4) as usize,
+    );
+    // After a conflict: what this form holds of the two changes.
+    let note: Vec<Line> = form.note.as_deref().map_or(vec![], |note| {
+        let mut rows = wrap_text(note, area.width.saturating_sub(2) as usize);
+        rows.truncate(2);
+        rows.into_iter()
+            .map(|row| {
+                Line::from(Span::styled(
+                    format!(" {row}"),
+                    Style::default().fg(Color::LightMagenta).bold(),
+                ))
+            })
+            .collect()
+    });
+
+    let [name_area, description_area, note_area, value_area, hint_area] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(3),
+        Constraint::Length(note.len() as u16),
         Constraint::Min(5),
-        Constraint::Length(4),
+        Constraint::Length(hints.len() as u16 + 2),
     ])
     .areas(area);
+    f.render_widget(Paragraph::new(note), note_area);
 
     let mut cursor = None;
 
@@ -282,38 +345,16 @@ pub fn render(app: &mut App, f: &mut Frame) {
     }
 
     // Keys
-    let key = Style::default().fg(Color::LightCyan);
-    let hint = |pairs: &[(&'static str, &'static str)]| {
-        let mut spans = vec![];
-        for (keys, action) in pairs {
-            spans.push(Span::styled(*keys, key));
-            spans.push(Span::raw(format!(" {action}   ")));
-        }
-        Line::from(spans)
-    };
     f.render_widget(
-        Paragraph::new(vec![
-            hint(&[
-                ("Ctrl-s", "save"),
-                ("Tab/↓", "next field"),
-                ("Shift-Tab/↑", "previous field"),
-                ("Esc", "cancel"),
-            ]),
-            hint(&[
-                ("Ctrl-n", "add row"),
-                ("Ctrl-x", "remove row"),
-                ("Ctrl-p", "key/value ⇄ plaintext"),
-                ("Ctrl-e", "open in $EDITOR"),
-            ]),
-        ])
-        .style(Style::default().fg(Color::Gray))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::Gray))
-                .padding(Padding::horizontal(1)),
-        ),
+        Paragraph::new(hints)
+            .style(Style::default().fg(Color::Gray))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(Color::Gray))
+                    .padding(Padding::horizontal(1)),
+            ),
         hint_area,
     );
 

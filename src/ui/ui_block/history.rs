@@ -8,7 +8,12 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Padding, Paragraph, Wrap},
 };
 
-use super::help::popup_area;
+use super::{
+    help::HELP_HINT,
+    matches::{find_places, mark_places, title_beside},
+    status::{cut_line, fit_hint, wrap_text, SELECTED_BAND},
+    wrap::{part_of, text_of, wrap_line, wrap_lines, wrap_ranges},
+};
 
 /// Two rows per version, drawn as a timeline: a dot with the name, labels
 /// and how much the version changed, then when and by whom.
@@ -16,12 +21,20 @@ fn version_item(
     entry: &HistoryEntry,
     stats: Option<(usize, usize)>,
     is_oldest: bool,
+    selected: bool,
+    width: usize,
 ) -> ListItem<'static> {
+    // Dark grey text would be lost on the band of the selected row.
+    let dim = Style::default().fg(if selected {
+        Color::Gray
+    } else {
+        Color::DarkGray
+    });
     let mut first = vec![
         if entry.is_current {
             Span::styled("● ", Style::default().fg(Color::LightGreen))
         } else {
-            Span::styled("○ ", Style::default().fg(Color::DarkGray))
+            Span::styled("○ ", dim)
         },
         Span::styled(
             entry.label.clone(),
@@ -51,18 +64,15 @@ fn version_item(
         Some((added, removed)) => {
             first.push(Span::styled(
                 format!("  +{added}"),
-                Style::default().fg(Color::Green),
+                Style::default().fg(Color::LightGreen),
             ));
             first.push(Span::styled(
                 format!(" -{removed}"),
-                Style::default().fg(Color::Red),
+                Style::default().fg(Color::LightRed),
             ));
         }
         None if is_oldest => {
-            first.push(Span::styled(
-                "  first",
-                Style::default().fg(Color::DarkGray),
-            ));
+            first.push(Span::styled("  first", dim));
         }
         None => {}
     }
@@ -75,16 +85,18 @@ fn version_item(
         second.push_str(user);
     }
 
+    // A row that is too long ends with "…", so that one sees that it goes
+    // on: the whole name is in the details panel.
     ListItem::new(vec![
-        Line::from(first),
-        Line::from(vec![
-            // The line that joins a version to the one before it.
-            Span::styled(
-                if is_oldest { "  " } else { "│ " },
-                Style::default().fg(Color::DarkGray),
-            ),
-            Span::styled(second, Style::default().fg(Color::DarkGray)),
-        ]),
+        cut_line(Line::from(first), width),
+        cut_line(
+            Line::from(vec![
+                // The line that joins a version to the one before it.
+                Span::styled(if is_oldest { "  " } else { "│ " }, dim),
+                Span::styled(second, dim),
+            ]),
+            width,
+        ),
     ])
 }
 
@@ -288,24 +300,83 @@ fn border(focused: bool) -> Style {
     })
 }
 
+/// The title of the version list. With a filter on it says what the
+/// versions in the list changed and how many of all they are; a long
+/// filter text is cut so that the numbers stay.
+pub fn versions_title(history: &History, room: usize) -> String {
+    let Some(full) = history.filter_title() else {
+        return format!(" Versions [{}] ", history.entries.len());
+    };
+    let full = format!(" {full} ");
+    let width = |text: &str| Line::from(text).width();
+    if width(&full) <= room {
+        return full;
+    }
+    let text = history.filter_text();
+    let rest = width(&full) - width(text);
+    let kept = cut_line(
+        Line::from(text.to_string()),
+        room.saturating_sub(rest).max(2),
+    );
+    format!(" {} ", history.filter_title_with(&kept.to_string()))
+}
+
+/// The field for the filter text, above the version list while it is open.
+fn render_filter(history: &History, f: &mut Frame, area: Rect) {
+    let room = area.width.saturating_sub(6) as usize;
+    // The end of a long text stays in sight: the cursor is there.
+    let typed = &history.filter.input;
+    let skip = typed.chars().count().saturating_sub(room);
+    let shown: String = typed.chars().skip(skip).collect();
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("> ", Style::default().fg(Color::Green)),
+            Span::raw(shown),
+        ]))
+        .block(
+            Block::default()
+                .title(" Versions that changed the text ")
+                .title_style(Style::default().fg(Color::Yellow))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(border(true))
+                .padding(Padding::horizontal(1)),
+        ),
+        area,
+    );
+    let cursor = history.filter.character_index.saturating_sub(skip) as u16;
+    f.set_cursor_position(Position::new(area.x + 4 + cursor, area.y + 1));
+}
+
 fn render_versions(history: &mut History, f: &mut Frame, area: Rect) {
-    let last = history.entries.len().saturating_sub(1);
+    let selected = history.state.selected();
+    // Inside the border, and beside the mark of the selected row.
+    let width = area.width.saturating_sub(3) as usize;
     let items: Vec<ListItem> = history
         .entries
         .iter()
         .enumerate()
-        .map(|(index, entry)| version_item(entry, history.stats[index], index == last))
+        .map(|(index, entry)| {
+            version_item(
+                entry,
+                history.stats[index],
+                history.is_oldest(index),
+                selected == Some(index),
+                width,
+            )
+        })
         .collect();
 
+    let title = versions_title(history, area.width.saturating_sub(2) as usize);
     let list = List::new(items)
         .block(
             Block::default()
-                .title(format!(" Versions [{}] ", history.entries.len()))
+                .title(title)
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(border(!history.focus_content)),
+                .border_style(border(!history.focus_content && !history.filter_open)),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_style(Style::default().bg(SELECTED_BAND).bold())
         .highlight_symbol(">");
 
     f.render_stateful_widget(list, area, &mut history.state);
@@ -313,19 +384,22 @@ fn render_versions(history: &mut History, f: &mut Frame, area: Rect) {
 
 fn render_chart(history: &mut History, f: &mut Frame, area: Rect) {
     let total = history.entries.len();
-    let block = Block::default()
-        .title(
-            Line::from(" Changes per version ")
-                .left_aligned()
-                .fg(Color::Yellow),
-        )
-        .title(
-            Line::from(vec![
-                Span::styled(" ██ added", Style::default().fg(Color::Green)),
-                Span::styled("  ██ removed ", Style::default().fg(Color::Red)),
-            ])
-            .right_aligned(),
-        )
+    let title = Line::from(" Changes per version ")
+        .left_aligned()
+        .fg(Color::Yellow);
+    let legend = Line::from(vec![
+        Span::styled(" ██ added", Style::default().fg(Color::Green)),
+        Span::styled("  ██ removed ", Style::default().fg(Color::Red)),
+    ])
+    .right_aligned();
+    // A narrow panel has no room for both. The legend goes: the chart
+    // says the same with its colours and its + and - on the left.
+    let legend_fits = title.width() + legend.width() + 3 <= area.width as usize;
+    let mut block = Block::default().title(title);
+    if legend_fits {
+        block = block.title(legend);
+    }
+    let block = block
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Gray))
@@ -355,37 +429,89 @@ fn render_chart(history: &mut History, f: &mut Frame, area: Rect) {
     history.chart = place;
 }
 
+/// The lines of the changes panel as rows of `width` columns. Every line
+/// starts with two columns for its sign, `+` or `-`; the rows that a long
+/// line goes on in stay clear of those two columns, so that the signs can
+/// be read from top to bottom.
+pub fn content_rows(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
+    const SIGN: usize = 2;
+    if width <= SIGN * 2 {
+        return wrap_lines(lines, width);
+    }
+    let mut rows = vec![];
+    for line in lines {
+        let text = text_of(line);
+        // The sign and its space are one column each.
+        let sign = text
+            .char_indices()
+            .nth(SIGN)
+            .map_or(text.len(), |(at, _)| at);
+        let rest = part_of(line, &(sign..text.len()));
+        for (index, row) in wrap_line(&rest, width - SIGN).into_iter().enumerate() {
+            let mut spans = if index == 0 {
+                part_of(line, &(0..sign)).spans
+            } else {
+                vec![Span::raw(" ".repeat(SIGN))]
+            };
+            spans.extend(row.spans);
+            rows.push(Line::from(spans));
+        }
+    }
+    rows
+}
+
 fn render_content(history: &History, f: &mut Frame, area: Rect) {
-    let mut block = Block::default()
-        .title(
-            Line::from(format!(" {}: {} ", history.view.label(), history.title))
-                .left_aligned()
-                .fg(Color::Yellow),
+    let (added, removed) = diff_stats(&history.content);
+    let counts = (history.view != HistoryView::Value && (added, removed) != (0, 0)).then(|| {
+        Line::from(vec![
+            Span::styled(format!(" +{added}"), Style::default().fg(Color::LightGreen)),
+            Span::styled(
+                format!(" -{removed} "),
+                Style::default().fg(Color::LightRed),
+            ),
+        ])
+        .right_aligned()
+    });
+    // A long title is cut, so that the counts beside it stay whole.
+    let beside: Vec<&Line> = counts.iter().collect();
+    let room = area.width.saturating_sub(1);
+    // On a narrow panel the first word of the label says enough:
+    // "Changes: v2 → v3". The versions are what one reads there.
+    let label = history.view.label();
+    let full = Line::from(format!(" {label}: {}", history.title));
+    let taken: usize = beside.iter().map(|line| line.width() + 1).sum();
+    let fits = full.width() + taken + 2 <= room as usize;
+    let short = label.split(' ').next().unwrap_or(label);
+    let mut title = if fits {
+        full.left_aligned()
+    } else {
+        title_beside(
+            Line::from(format!(" {short}: {}", history.title)),
+            room,
+            &beside,
         )
+    };
+    title.push_span(" ");
+    let mut block = Block::default()
+        .title(title.fg(Color::Yellow))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border(history.focus_content))
         .padding(Padding::horizontal(1));
-
-    let (added, removed) = diff_stats(&history.content);
-    if history.view != HistoryView::Value && (added, removed) != (0, 0) {
-        block = block.title(
-            Line::from(vec![
-                Span::styled(format!(" +{added}"), Style::default().fg(Color::LightGreen)),
-                Span::styled(
-                    format!(" -{removed} "),
-                    Style::default().fg(Color::LightRed),
-                ),
-            ])
-            .right_aligned(),
-        );
+    if let Some(counts) = counts {
+        block = block.title(counts);
     }
 
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    // A note stays at the top while the text below it scrolls.
-    let note_height = if history.note.is_some() { 2 } else { 0 };
+    // A note stays at the top while the text below it scrolls. It gets the
+    // rows that it needs and an empty one under it, at least two as it
+    // always had, and never the whole panel.
+    let note_height = history.note.as_ref().map_or(0, |note| {
+        let rows = wrap_text(note, inner.width as usize).len() as u16;
+        (rows + 1).clamp(2, (inner.height / 2).max(2))
+    });
     let [note_area, text_area] =
         Layout::vertical([Constraint::Length(note_height), Constraint::Min(0)]).areas(inner);
 
@@ -398,9 +524,12 @@ fn render_content(history: &History, f: &mut Frame, area: Rect) {
         );
     }
 
+    // With a filter on, the text that it looks for stands out in the lines.
+    let lines = content_lines(&history.content);
+    let places = find_places(&lines, 0, history.filter_text());
+    let rows = content_rows(&mark_places(lines, &places, None), text_area.width as usize);
     f.render_widget(
-        Paragraph::new(content_lines(&history.content))
-            .wrap(Wrap { trim: false })
+        Paragraph::new(rows)
             .scroll((history.scroll as u16, 0))
             .style(Style::default().fg(Color::Gray)),
         text_area,
@@ -428,8 +557,14 @@ pub fn details_lines(entry: &HistoryEntry, width: usize) -> Vec<Line<'static>> {
         } else {
             Style::default().fg(Color::Gray)
         };
-        let characters: Vec<char> = text.chars().collect();
-        for (index, part) in characters.chunks(room).enumerate() {
+        if text.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("{name}:"),
+                Style::default().fg(Color::LightYellow),
+            )));
+            continue;
+        }
+        for (index, part) in wrap_ranges(text, room).into_iter().enumerate() {
             let start = if index == 0 {
                 format!("{:<name_width$}", format!("{name}:"))
             } else {
@@ -437,14 +572,8 @@ pub fn details_lines(entry: &HistoryEntry, width: usize) -> Vec<Line<'static>> {
             };
             lines.push(Line::from(vec![
                 Span::styled(start, Style::default().fg(Color::LightYellow)),
-                Span::styled(part.iter().collect::<String>(), style),
+                Span::styled(text[part].trim_end().to_string(), style),
             ]));
-        }
-        if characters.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!("{name}:"),
-                Style::default().fg(Color::LightYellow),
-            )));
         }
     }
     lines
@@ -501,31 +630,90 @@ pub fn panel_heights(history: &History, available: u16, width: u16) -> (u16, u16
     (chart, details)
 }
 
+/// The keys on the bottom border, from the full line to the shortest. What a
+/// short one leaves out is on the help page, and `?` is in the top corner.
+const KEYS: [&str; 8] = [
+    " j/k h/l: move  /: find  d: view  g: chart  i: details  y/c: copy  z: copy view  R: restore  m: mouse  Esc: close ",
+    " j/k h/l: move  /: find  d: view  g: chart  i: details  y/c: copy  z: copy view  R: restore  Esc: close ",
+    " j/k h/l: move  /: find  d: view  g: chart  i: details  y/c: copy  R: restore  Esc: close ",
+    " j/k h/l: move  /: find  d: view  g: chart  y/c: copy  R: restore  Esc: close ",
+    " j/k: move  /: find  d: view  y/c: copy  R: restore  Esc: close ",
+    " j/k: move  /: find  d: view  R: restore  Esc: close ",
+    " j/k: move  d: view  R: restore  Esc: close ",
+    " j/k: move  d: view  Esc: close ",
+];
+
+/// The same in read-only mode, where nothing can be restored.
+const READ_ONLY_KEYS: [&str; 5] = [
+    " j/k h/l: move  /: find  d: view  g: chart  i: details  y/c: copy  z: copy view  m: mouse  Esc: close ",
+    " j/k h/l: move  /: find  d: view  g: chart  i: details  y/c: copy  z: copy view  Esc: close ",
+    " j/k h/l: move  /: find  d: view  g: chart  y/c: copy  Esc: close ",
+    " j/k: move  /: find  d: view  Esc: close ",
+    " j/k: move  d: view  Esc: close ",
+];
+
+/// While the field for the filter text is open: every letter is text.
+const FILTER_KEYS: [&str; 3] = [
+    " Type a text, for example a key · ↓/↑: move · Enter: keep the filter · Esc: all versions ",
+    " Type a text · ↓/↑: move · Enter: keep · Esc: all versions ",
+    " Enter: keep · Esc: all versions ",
+];
+
+/// The line of keys for the state the view is in. With a filter on, Esc
+/// takes the filter off before it closes the view, and the line says so.
+pub fn footer(history: &History, read_only: bool, room: usize) -> String {
+    if history.filter_open {
+        return fit_hint(&FILTER_KEYS, room).to_string();
+    }
+    let keys: &[&str] = if read_only { &READ_ONLY_KEYS } else { &KEYS };
+    if history.filter_text().is_empty() {
+        return fit_hint(keys, room).to_string();
+    }
+    let filtered: Vec<String> = keys
+        .iter()
+        .map(|line| line.replace("Esc: close", "Esc: all versions"))
+        .collect();
+    let filtered: Vec<&str> = filtered.iter().map(String::as_str).collect();
+    fit_hint(&filtered, room).to_string()
+}
+
 pub fn render(app: &mut App, f: &mut Frame) {
+    let read_only = app.session.read_only;
     let Some(history) = app.history.as_mut() else {
         return;
     };
 
-    let area = popup_area(f.area(), 94, 90);
+    // The whole screen: a piece of the page beside the view would only be
+    // in the way.
+    let area = f.area();
     f.render_widget(Clear, area);
 
-    let frame = Block::default()
-        .title(format!(
-            " + History - {} - {} ",
-            history.service.label(),
-            history.name
-        ))
+    let title = format!(
+        " + History - {} - {} ",
+        history.service.label(),
+        history.name
+    );
+    // The top border between its corners. A long name comes first: the hint
+    // is left out when both do not fit.
+    let room = area.width.saturating_sub(2) as usize;
+    let hint_fits = Line::from(title.as_str()).width() + HELP_HINT.len() <= room;
+
+    let mut frame = Block::default()
+        .title(title)
         .title_style(Style::default().bold().fg(Color::Gray))
         .title_bottom(
-            Line::from(
-                " j/k h/l: move  d: view  g: chart  i: details  y/c: copy  z: copy view  m: mouse  Esc: close ",
-            )
-            .right_aligned()
-            .fg(Color::LightCyan),
+            Line::from(footer(history, read_only, room))
+                .right_aligned()
+                .fg(Color::LightCyan),
         )
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Gray));
+    // In the corner and not with the keys below: that line is full, and a
+    // longer one would be cut on a screen of 110 columns.
+    if hint_fits {
+        frame = frame.title_top(Line::from(HELP_HINT).right_aligned().fg(Color::LightCyan));
+    }
     let inner = frame.inner(area);
     f.render_widget(frame, area);
 
@@ -540,6 +728,11 @@ pub fn render(app: &mut App, f: &mut Frame) {
     ])
     .areas(right_area);
 
+    // The field for the filter text takes the top of the version column.
+    let filter_height = if history.filter_open { 3 } else { 0 };
+    let [filter_area, list_area] =
+        Layout::vertical([Constraint::Length(filter_height), Constraint::Min(0)]).areas(list_area);
+
     // Remembered for the mouse.
     history.list_area = list_area;
     history.content_area = content_area;
@@ -553,6 +746,10 @@ pub fn render(app: &mut App, f: &mut Frame) {
         render_details(history, f, details_area);
     }
     render_content(history, f, content_area);
+    // Last, so that the cursor is the one of the field.
+    if history.filter_open {
+        render_filter(history, f, filter_area);
+    }
 }
 
 #[cfg(test)]
@@ -569,6 +766,7 @@ mod tests {
 
     fn entry(label: &str, value: &str, is_current: bool) -> HistoryEntry {
         HistoryEntry {
+            id: String::new(),
             label: label.to_string(),
             date: format!("0{} Dec 2026 10:00", &label[1..]),
             user: None,
@@ -767,7 +965,13 @@ mod tests {
     fn the_version_list_is_a_timeline_with_change_counts() {
         let history = history();
         let lines = |index: usize, oldest: bool| {
-            let item = version_item(&history.entries[index], history.stats[index], oldest);
+            let item = version_item(
+                &history.entries[index],
+                history.stats[index],
+                oldest,
+                false,
+                34,
+            );
             let mut buffer = Buffer::empty(Rect::new(0, 0, 34, 2));
             Widget::render(List::new(vec![item]), buffer.area, &mut buffer);
             (0..2)
@@ -786,5 +990,65 @@ mod tests {
         );
         assert_eq!(lines(1, false), vec!["○ v3  +2 -2", "│ 03 Dec 2026 10:00"]);
         assert_eq!(lines(3, true), vec!["○ v1  first", "  01 Dec 2026 10:00"]);
+    }
+
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| crate::ui::render(app, f)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_key_that_restores_is_on_the_bottom_line_at_every_size() {
+        for (width, height) in [(80, 24), (100, 30), (130, 34)] {
+            let mut app = App::new(crate::app::Args::default());
+            app.history = Some(history());
+            let text = screen(&mut app, width, height);
+            assert!(text.contains("R: restore  "), "{text}");
+            assert!(text.contains("Esc: close ╯"), "{text}");
+
+            // Not in read-only mode, where nothing can be restored.
+            app.session.read_only = true;
+            let text = screen(&mut app, width, height);
+            assert!(!text.contains("restore"), "{text}");
+            assert!(text.contains("Esc: close ╯"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_review_of_a_restore_lies_over_the_history_view() {
+        use crate::app::save::{fake, Review};
+
+        for (width, height) in [(80, 24), (100, 30), (130, 34)] {
+            let mut app = App::new(crate::app::Args::default());
+            app.history = Some(history());
+            let mut input = fake::edit(
+                &fake::FakeAws::holding("A=1\nB=3", 3),
+                "/dev/shop/env",
+                "A=1\nB=3",
+                3,
+                "A=1\nB=2",
+            );
+            input.label = String::from("Restore version 2");
+            app.review = Some(Review::new(input));
+            let text = screen(&mut app, width, height);
+            assert!(text.contains("Save /dev/shop/env? "), "{text}");
+            assert!(text.contains(" Restore version 2 "), "{text}");
+            assert!(text.contains("- B=3") && text.contains("+ B=2"), "{text}");
+            assert!(
+                text.contains("Enter: save · Ctrl-e: edit again · Esc: discard"),
+                "{text}"
+            );
+        }
     }
 }
