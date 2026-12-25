@@ -1,22 +1,19 @@
 //! Key handling for the Secrets Manager view.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::input::user_input::{InputMode, UserInput};
-use crate::app::secrets::DeletePrompt;
+use super::{edit_input, filter_changed};
+use crate::app::input::user_input::InputMode;
+use crate::app::secrets::{form::FormMode, DeletePrompt};
 use crate::app::{editor, App, SelectedTab, Service};
 use crate::tui::Tui;
 
+/// The keys of the Secrets Manager view. A key release and Ctrl-c never get
+/// here: `super::update` deals with them first, for every view.
 pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
-    if key_event.kind != KeyEventKind::Press {
-        return;
-    }
-
     let ctrl = key_event.modifiers.contains(KeyModifiers::CONTROL);
 
-    if ctrl && matches!(key_event.code, KeyCode::Char('c') | KeyCode::Char('C')) {
-        app.quit();
-    } else if app.secrets.form.is_some() {
+    if app.secrets.form.is_some() {
         form_keys(app, key_event, ctrl, tui).await;
     } else if app.secrets.delete.open {
         delete_keys(app, key_event, ctrl, tui).await;
@@ -27,31 +24,31 @@ pub async fn update(app: &mut App, key_event: KeyEvent, tui: &mut Tui) {
     }
 }
 
-/// Applies a text-editing key to an input. Returns false for any other key.
-fn edit_input(input: &mut UserInput, key_event: KeyEvent) -> bool {
-    let plain = !key_event
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-
-    match key_event.code {
-        KeyCode::Char(c) if plain => input.enter_char(c),
-        KeyCode::Backspace => input.delete_char(),
-        KeyCode::Left => input.move_cursor_left(),
-        KeyCode::Right => input.move_cursor_right(),
-        KeyCode::Home => input.move_cursor_home(),
-        KeyCode::End => input.move_cursor_end(),
-        _ => return false,
-    }
-    true
-}
-
 async fn normal_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut Tui) {
+    if super::list_keys(app, key_event) {
+        return;
+    }
     match key_event.code {
         KeyCode::Tab => app.switch_service(),
         KeyCode::Char('?') => app.show_help = !app.show_help,
         KeyCode::Char('/') => app.toggle_search(),
         KeyCode::Char('y') | KeyCode::Char('Y') => app.copy_selected_value(),
         KeyCode::Char('m') | KeyCode::Char('M') => super::toggle_mouse(app, tui),
+        KeyCode::Char('z') | KeyCode::Char('Z') => super::open_copy_view(app, tui),
+        KeyCode::Char('D') if !key_event.modifiers.contains(KeyModifiers::CONTROL) => {
+            let profiles = crate::app::compare::profile_names().await;
+            app.open_duplicate_with(profiles);
+        }
+        KeyCode::Char('C') if !ctrl => super::compare::open(app).await,
+        KeyCode::Char('H') => {
+            tui.draw_busy(app, "Reading history");
+            app.open_history().await;
+        }
+
+        // In read-only mode the message is all that happens.
+        KeyCode::Char('d') | KeyCode::Char('D') if ctrl && app.refuse_write() => {}
+        KeyCode::Char('r') | KeyCode::Char('R') if ctrl && app.refuse_write() => {}
+        KeyCode::Char('e') | KeyCode::Enter if app.refuse_write() => {}
 
         KeyCode::Char('d') | KeyCode::Char('D')
             if ctrl && app.secrets.selected_name().is_some() =>
@@ -119,11 +116,7 @@ fn search_keys(app: &mut App, key_event: KeyEvent) {
         }
         _ => {
             if edit_input(&mut app.search.1, key_event) {
-                app.reset_details_scroll();
-                app.secrets.apply_filter(&app.search.1.input);
-                if !app.secrets.display_items.is_empty() {
-                    app.secrets.state.select(Some(0));
-                }
+                filter_changed(app);
             }
         }
     }
@@ -134,13 +127,31 @@ async fn form_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut Tui
         return;
     };
 
+    // "Discard your change?": only y throws the text away.
+    if std::mem::take(&mut app.discard_form_asked) {
+        if !ctrl && matches!(key_event.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+            app.secrets.form = None;
+            app.input_mode = InputMode::Normal;
+            app.set_info("Discarded. Nothing was saved.");
+        }
+        return;
+    }
+
     match key_event.code {
+        // What was typed is not thrown away by one key.
+        KeyCode::Esc if form.has_changes() => app.discard_form_asked = true,
         KeyCode::Esc => {
             app.secrets.form = None;
             app.input_mode = InputMode::Normal;
         }
+        KeyCode::Char('s') | KeyCode::Char('S') if ctrl && app.session.read_only => {
+            app.refuse_write();
+        }
         KeyCode::Char('s') | KeyCode::Char('S') if ctrl => {
-            tui.draw_busy(app, "Saving secret");
+            // A changed secret is not written here: the review box opens.
+            if form.mode == FormMode::Create {
+                tui.draw_busy(app, "Saving secret");
+            }
             if app.save_secret_form().await {
                 app.input_mode = InputMode::Normal;
             }
@@ -215,44 +226,5 @@ async fn delete_keys(app: &mut App, key_event: KeyEvent, ctrl: bool, tui: &mut T
         _ => {
             edit_input(&mut app.secrets.delete.input, key_event);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn press(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
-    }
-
-    #[test]
-    fn edit_input_types_and_moves() {
-        let mut input = UserInput::new();
-        for c in "abc".chars() {
-            assert!(edit_input(&mut input, press(KeyCode::Char(c))));
-        }
-        edit_input(&mut input, press(KeyCode::Home));
-        edit_input(&mut input, press(KeyCode::Char('>')));
-        edit_input(&mut input, press(KeyCode::End));
-        edit_input(&mut input, press(KeyCode::Backspace));
-        assert_eq!(input.input, ">ab");
-    }
-
-    #[test]
-    fn edit_input_ignores_control_chords_and_other_keys() {
-        let mut input = UserInput::new();
-        let chord = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
-        assert!(!edit_input(&mut input, chord));
-        assert!(!edit_input(&mut input, press(KeyCode::Tab)));
-        assert!(input.input.is_empty());
-    }
-
-    #[test]
-    fn edit_input_accepts_shifted_characters() {
-        let mut input = UserInput::new();
-        let shifted = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT);
-        assert!(edit_input(&mut input, shifted));
-        assert_eq!(input.input, "A");
     }
 }

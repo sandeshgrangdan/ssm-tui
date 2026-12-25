@@ -69,7 +69,7 @@
 
         <Package Id='*'
             Keywords='Installer'
-            Description='A TUI for AWS SSM Parameter Store and Secrets Manager'
+            Description='A terminal UI for AWS Parameter Store and Secrets Manager: edit with a review, see the history, compare and promote between environments'
             Manufacturer='Sandesh Grangdan'
             InstallerVersion='450'
             Languages='1033'

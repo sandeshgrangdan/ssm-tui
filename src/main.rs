@@ -16,10 +16,9 @@ use app::App;
 use clap::Parser;
 use color_eyre::Result;
 // use event::{Event, EventHandler};
-use crossterm::event::{self as my_event, DisableMouseCapture};
+use crossterm::event as my_event;
 use std::time::Duration;
 use tui::Tui;
-use update::update;
 // use tokio::task;
 // use tokio::sync::mpsc;
 // ANCHOR_END: imports_main
@@ -34,16 +33,18 @@ async fn main() -> Result<()> {
     // Initialize the terminal user interface.
     let terminal = ratatui::init();
 
-    // On a crash, give the mouse back to the terminal before the usual
-    // cleanup runs.
+    // On a crash, give the mouse and pasted text back to the terminal before
+    // the usual cleanup runs.
     let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        tui::release_input();
         panic_hook(info);
     }));
 
     // The first list loads in the background, with a spinner on screen.
     app.load_current_service();
+    // So does the question who is signed in, for the header.
+    app.start_identity_check();
 
     // let events = EventHandler::new(10);
     let mut tui = Tui::new(terminal);
@@ -51,11 +52,15 @@ async fn main() -> Result<()> {
     // Mouse wheel and clicks, unless started with --no-mouse.
     tui.set_mouse(app.mouse_enabled);
 
+    // Pasted text comes in one piece, as text. Without this the terminal
+    // sends it as key presses, and each letter would run as a command.
+    tui.listen_for_paste();
+
     // Start the main loop.
     while !&app.should_quit {
         app.tick();
-        app.set_ps_list();
-        app.secrets.apply_filter(&app.search.1.input);
+        // Cheap when nothing changed: see `App::refresh_lists`.
+        app.refresh_lists();
         // Render the user interface.
         tui.draw(&mut app)?;
 
@@ -63,22 +68,22 @@ async fn main() -> Result<()> {
 
         // Wait only a short time for input, so that the spinner keeps
         // turning and toasts go away without a key press.
-        let animating = !app.loading.is_empty() || app.status.is_some();
+        let animating = !app.loading.is_empty()
+            || app.status.is_some()
+            || app.identity_pending()
+            || app.compare_waiting();
         let timeout = Duration::from_millis(if animating { 80 } else { 250 });
 
         if my_event::poll(timeout).unwrap_or(false) {
-            match my_event::read() {
-                Ok(my_event::Event::Key(key_event)) => update(&mut app, key_event, &mut tui).await,
-                Ok(my_event::Event::Mouse(mouse_event)) => {
-                    update::mouse::update(&mut app, mouse_event)
-                }
-                _ => {}
+            // Keys, the mouse and pasted text each go their own way.
+            if let Ok(event) = my_event::read() {
+                update::handle_event(&mut app, event, &mut tui).await;
             }
         }
     }
 
     // Exit the user interface.
-    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    tui::release_input();
     ratatui::restore();
     // tui.exit()?;
     Ok(())

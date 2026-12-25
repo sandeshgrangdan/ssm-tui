@@ -1,207 +1,140 @@
-# ssm-tui - AWS Parameter Store and Secrets Manager in your terminal
+# ssm-tui
 
-A terminal UI (TUI) to browse, search, create, edit and delete **AWS Systems Manager Parameter Store** parameters and **AWS Secrets Manager** secrets, without leaving the keyboard. Built with [Rust](https://www.rust-lang.org/), [Tokio](https://tokio.rs/) and [Ratatui](https://ratatui.rs/).
+AWS Parameter Store and Secrets Manager in your terminal: browse, edit, compare and promote, without leaving the keyboard.
 
-<img width="1166" alt="Screenshot 2024-08-17 at 10 50 15 PM" src="https://github.com/user-attachments/assets/2ef5e441-6b99-4eea-86b2-b553bb788cea">
+<p align="center"><img src="docs/demo.gif" alt="ssm-tui in a terminal: browsing parameters, history, compare and promote, with made-up data" width="900"></p>
 
 ## What you can do
 
-- **Parameter Store:** list, filter by name or content, add, edit in your editor, delete.
-- **Secrets Manager:** list, view, create, edit and delete secrets, with a key/value form like the AWS console.
-- **Switch** between the two services with `Tab`.
-- **Mouse:** scroll with the wheel and click to select. Turn it off with `m` when you want to select text.
-- **Copy:** `y` puts the whole value on the clipboard.
-- **Stays responsive:** lists load in the background with a spinner, and errors show as a short message instead of closing the TUI.
+- **Parameter Store:** list, filter by name or content, sort, add, edit in your editor, delete.
+- **Secrets Manager:** the same, with a key/value form. Values stay hidden until you press `v`.
+- **History and diff:** every version, what changed, who changed it and when. Restore an old version.
+- **Safe saves:** every change is shown before it is saved. If a colleague saved in the meantime, you are asked what to do. Their work is never overwritten without asking.
+- **Compare and promote:** compare an item with its twin in another environment or another AWS account, key by key. Promote the keys you tick, in either direction.
+- **Duplicate:** copy an item to a new name, for example from `/dev/shop/env` to `/qa/shop/env`, in this account or in another one.
+- **Copy:** the whole value, one key, the name or the ARN.
+- **Production marks:** production items are marked in red, and a change to one asks you to type its name.
+- **Read-only mode:** start with `--read-only` and nothing can be changed.
 
-Press `?` inside the TUI at any time to see the keys for the screen you are on.
+## Install
 
-## Prerequisite
-1. [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and [configure](https://docs.aws.amazon.com/cli/latest/userguide/cli-chap-configure.html) AWS CLI.
-2. A terminal editor. ssm-tui opens the one set in `$EDITOR` (for example `export EDITOR=nvim`) and uses [Vim](https://github.com/vim/vim) when `$EDITOR` is not set.
-3. Make sure you have [Rust and Cargo](https://www.rust-lang.org/tools/install) installed (Optional).
-
-**Note**: This project is not suitable for production use. It's designed strictly for educational purposes.
-
-## Installation
-
-### From binaries (Linux, macOS, Windows)
-
-- Download the [latest release binary](https://github.com/sandeshgrangdan/ssm-tui/releases) for your system
-- Set the `PATH` environment variable
-
-### Install prebuilt binaries via shell script (Linux, macOS)
-```bash
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.1/ssm-tui-installer.sh | sh
-```
-
-### Install prebuilt binaries via powershell script (Windows)
-```bash
-powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.1/ssm-tui-installer.ps1 | iex"
-```
-
-### Cargo
-
-Use this option if your architecture is not supported by the pre-built binaries found on the [releases page](https://github.com/sandeshgrangdan/ssm-tui/releases).
-
-First, install [Rust](https://www.rust-lang.org/tools/install) (using the recommended `rustup` installation method) and then
+Linux and macOS:
 
 ```bash
-cargo install ssm-tui
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.2/ssm-tui-installer.sh | sh
 ```
-This method will build the binary from source.
 
-To update, run the same command again.
+Windows (PowerShell):
+
+```powershell
+powershell -c "irm https://github.com/sandeshgrangdan/ssm-tui/releases/download/v0.2.2/ssm-tui-installer.ps1 | iex"
 ```
-git clone git@github.com:sandeshgrangdan/ssm-tui.git
+
+With npm (needs [Node.js](https://nodejs.org); downloads the ready-made program for your system):
+
+```bash
+npm install -g ssm-tui
+```
+
+With Cargo (builds from source, needs [Rust](https://www.rust-lang.org/tools/install)):
+
+```bash
+cargo install --locked ssm-tui
+```
+
+From source:
+
+```bash
+git clone https://github.com/sandeshgrangdan/ssm-tui.git
+cd ssm-tui
 cargo build --release
-cd target/release/
-./ssm-tui
+./target/release/ssm-tui
 ```
 
-## Usage
+The [releases page](https://github.com/sandeshgrangdan/ssm-tui/releases/latest) also has an archive for each system and an MSI for Windows.
+
+## Try it without AWS
+
+After the "From source" steps above:
+
+```bash
+./demo/try.sh
+```
+
+This starts ssm-tui against a stand-in for AWS on your computer. Every value is made up and nothing reaches AWS. It needs Rust (for the build), bash and Python 3. See [demo/README.md](demo/README.md).
+
+## Start
 
 ```bash
 ssm-tui                               # default profile and region, opens Parameter Store
-ssm-tui -p my-profile -r us-east-1    # pick an AWS profile and region
+ssm-tui -p my-profile -r us-east-1    # pick an AWS profile and a region
 ssm-tui --service sm                  # open Secrets Manager first
-ssm-tui --no-mouse                    # start with the mouse off (drag selects text)
+ssm-tui -p shop-prod --read-only      # look, change nothing
 ```
 
-```
-$ ssm-tui -h
-A TUI for AWS SSM Parameter Store and Secrets Manager
+| Option | What it does |
+| --- | --- |
+| `-p`, `--profile <PROFILE>` | The AWS profile to use |
+| `-r`, `--region <REGION>` | The AWS region to use |
+| `-s`, `--service <ps\|sm>` | The service to open first: Parameter Store (`ps`) or Secrets Manager (`sm`) |
+| `--no-mouse` | Start with the mouse off, so that dragging selects text |
+| `--prod` | Mark everything in this session as production |
+| `--read-only` | Refuse every key that adds, edits or deletes |
 
-Usage: ssm-tui [OPTIONS]
+You need:
 
-Options:
-  -p, --profile <PROFILE>  Name of your AWS profile [default: None]
-  -r, --region <REGION>    AWS Region [default: None]
-  -s, --service <SERVICE>  Service to open first: `ps` (Parameter Store) or `sm` (Secrets Manager) [default: ps] [possible values: ps, sm]
-      --no-mouse           Start with the mouse off, so that dragging selects text as in any terminal. Press `m` inside the TUI to turn the mouse on or off
-  -h, --help               Print help (see more with '--help')
-  -V, --version            Print version
-```
+- **AWS credentials** that the AWS SDK can find: environment variables, a profile, or a single sign-on login. You need the AWS CLI only to sign in with single sign-on (`aws sso login`).
+- **A terminal editor.** ssm-tui opens the one in `$EDITOR`, and `vim` when it is not set.
 
-## The screen
-
-- **Top left:** details of the selected item (type, description, dates...).
-- **Top right:** the main keys, the service on screen, and your profile and region.
-- **Left panel:** the list. **Right panel:** the value of the selected item.
-- **Bottom-right corner:** a spinner while something is loading.
-- **Top-right corner:** short messages, such as "Saved" or an error from AWS. They go away after a few seconds.
+The top-right corner shows the account, the region and who is signed in, so you always know where you are.
 
 ## Keys
-
-### Everywhere
 
 | Key | What it does |
 | --- | --- |
 | `Tab` | Switch between Parameter Store and Secrets Manager |
-| `j` `k` / `Down` `Up` | Move in the list, or scroll the value when the right panel is selected |
-| `h` `l` / `Left` `Right` | Select the left or right panel |
-| `/` | Filter the list. `Enter` or `Esc` closes the filter box and keeps the filter |
-| `r` | Reload the list in the background |
-| `y` | Copy the whole value of the selected parameter or secret to the clipboard |
-| `m` | Turn the mouse on or off |
-| `?` | Show or hide the help page (`j` `k` or the wheel scroll it) |
+| `j` `k` | Move in the list. `h` `l` choose the list or the value |
+| `/` | Filter the list. `Esc` in the list takes the filter off |
+| `e` or `Enter` | Edit the selected item. The change is shown before it is saved |
+| `a` | Add a parameter or a secret |
+| `Ctrl-d` | Delete, after you type the name |
+| `v` | Show or hide the value of a secret |
+| `H` | History: versions, changes, who and when |
+| `C` | Compare with another environment or account, then promote |
+| `D` | Duplicate under a new name |
+| `y`, `c` | Copy the whole value, or open the copy menu |
+| `r` | Reload the list |
 | `Ctrl-c` | Quit |
 
-### Mouse
+Press `?` for all keys. It works in the lists and in the history, compare and copy views.
 
-| Action | What it does |
-| --- | --- |
-| Wheel over the list | Move up and down the list |
-| Wheel over the value | Scroll the value. You don't need to select the panel first |
-| Click | Select a list item or a panel |
-| `Shift` + drag | Select text while the mouse is on |
-| `m` | Turn the mouse off. A plain drag then selects text, as in any terminal. Press `m` again to turn it back on |
+## Permissions
 
-### Copying text
+ssm-tui calls only these AWS actions. Allow the ones for what you do.
 
-A terminal gives the mouse either to the program or to text selection, not both. So there are three ways to copy:
+| To do this | Parameter Store (`ssm:`) | Secrets Manager (`secretsmanager:`) |
+| --- | --- | --- |
+| Read | `DescribeParameters`, `GetParameters`, `GetParameter` | `ListSecrets`, `DescribeSecret`, `GetSecretValue` |
+| See the history | `GetParameterHistory` | `ListSecretVersionIds` |
+| Write | `PutParameter`, `DeleteParameter` | `CreateSecret`, `PutSecretValue`, `UpdateSecret`, `DeleteSecret`, `RestoreSecret`, `TagResource` |
 
-- **`y` copies the whole value** of the selected parameter or secret, including the lines that don't fit on screen. This is the quickest way and works whether the mouse is on or off. A secret must be shown with `v` first.
-- **`m` turns the mouse off.** Dragging then selects text exactly as it does in a normal terminal, and your terminal's own copy shortcut works. The top-right box shows `Mouse: on` or `Mouse: off`. In most terminals the wheel still scrolls the selected panel while the mouse is off.
-- **`Shift` + drag** selects text without turning the mouse off.
+- `sts:GetCallerIdentity` shows who is signed in. It needs no permission.
+- `TagResource` is only needed to duplicate a secret that has tags.
+- Values encrypted with the AWS managed keys need nothing extra.
+- With your own KMS key you also need `kms:Decrypt` to read a SecureString or a secret, `kms:Encrypt` to write a standard SecureString, and `kms:GenerateDataKey` to write an advanced SecureString or a secret.
 
-Start with `ssm-tui --no-mouse` if you prefer the mouse off from the beginning.
+If a permission is missing, ssm-tui shows the AWS error as a message and keeps running.
 
-`y` uses `wl-copy` (Wayland), `xclip` or `xsel` (X11), `pbcopy` (macOS) or `clip` (Windows) when one is installed. Without one, for example over SSH, it asks the terminal to set the clipboard, which most modern terminals support. A copied value stays in your clipboard, and in any clipboard history tool, until you copy something else.
+## Safety notes
 
-### Parameter Store
+- **Editing uses a temporary file.** The value is written to a file in the system's temporary folder. On Linux and macOS only you can read it. The file is removed when the editor closes.
+- **`--read-only` guards against slips.** It does not replace IAM. For real protection, use a role that cannot write.
+- **Parameter values are read when the list loads,** SecureString included, and shown when you select one. Secret values are read only when you ask.
 
-| Key | What it does |
-| --- | --- |
-| `e` / `Enter` | Edit the selected parameter in your editor |
-| `a` | Add a parameter. `Up` `Down` switch between name and description, `Ctrl-s` changes the type, `Ctrl-t` changes the tier, `Enter` adds it |
-| `Ctrl-d` | Delete the selected parameter. Type its name and press `Enter` to confirm |
-| `Esc` | Close a form without doing anything |
+**Note**: This project is not suitable for production use. It's designed strictly for educational purposes.
 
-Good to know:
+## More
 
-- **Editing picks the file type for you.** A value that starts with `{` and ends with `}` opens as a `.json` file. Anything else opens as a `.env` file. Your editor then uses the right syntax highlighting.
-- **Nothing is saved unless you change the value.** Close the editor without changes and the parameter is left alone.
-- **After adding,** the filter is cleared, the whole list is shown and the cursor is on the new parameter.
-- **Adding never overwrites.** If the name already exists you get a message and the existing parameter is kept.
-- **The filter looks at names and values,** so you can search for a setting inside a parameter.
-
-### Secrets Manager
-
-Secret values stay hidden until you ask for them, the same as "Retrieve secret value" in the AWS console. Listing secrets only reads their names and details.
-
-| Key | What it does |
-| --- | --- |
-| `v` | Show the selected secret's value, or hide it again |
-| `p` | Switch between the key/value view and the plaintext view |
-| `a` | Store a new secret |
-| `e` / `Enter` | Edit the selected secret (value and description) |
-| `Ctrl-d` | Delete the selected secret, with a 7-30 day waiting period or right away |
-| `Ctrl-r` | Restore a secret that is scheduled for deletion |
-| `/` | Filter by name, description, tags and any value you already showed |
-
-In the new/edit form:
-
-| Key | What it does |
-| --- | --- |
-| `Ctrl-s` | Save |
-| `Tab` / `Down` / `Enter` | Next field |
-| `Shift-Tab` / `Up` | Previous field |
-| `Ctrl-n` / `Ctrl-x` | Add / remove a key/value row |
-| `Ctrl-p` | Switch between key/value pairs and plaintext |
-| `Ctrl-e` | Open the value in your editor (for values with several lines) |
-| `Esc` | Cancel |
-
-Good to know:
-
-- **Key/value pairs are stored as JSON,** like the console does. A secret that is not JSON opens in the plaintext tab.
-- **Deleting is recoverable by default.** The secret is scheduled for deletion and shown struck out in the list. `Ctrl-r` brings it back. `Ctrl-f` in the delete box deletes right away instead, and that can't be undone.
-- **A secret can't be renamed.** The name is fixed once the secret is stored.
-
-## AWS permissions
-
-Your AWS identity needs these actions for the service you use:
-
-| Service | Actions |
-| --- | --- |
-| Parameter Store | `ssm:DescribeParameters`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:PutParameter`, `ssm:DeleteParameter` |
-| Secrets Manager | `secretsmanager:ListSecrets`, `secretsmanager:DescribeSecret`, `secretsmanager:GetSecretValue`, `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret`, `secretsmanager:DeleteSecret`, `secretsmanager:RestoreSecret` |
-
-Encrypted values (SecureString parameters, and secrets with your own KMS key) also need `kms:Decrypt` on that key, and `kms:GenerateDataKey` to write secrets.
-
-If something is missing, the TUI shows the AWS error as a message and keeps running.
-
-## Troubleshooting
-
-- **"Could not list parameters" or "Could not list secrets":** check the profile and region (`-p`, `-r`) and the permissions above.
-- **The wrong editor opens:** set `$EDITOR`, for example `export EDITOR=nvim` in your shell profile.
-- **Can't select text with the mouse:** press `m` to turn the mouse off, or hold `Shift` while dragging. To copy a whole value, press `y`.
-- **`y` says "sent to the terminal clipboard" but paste is empty:** your terminal does not accept clipboard requests. Install `wl-clipboard` (Wayland) or `xclip` (X11).
-- **A new parameter or secret is missing after a reload:** AWS can take a few seconds to list it. Press `r` again.
-
-## Setup Instructions (Development)
-
-To get the project up and running, follow these steps:
-
-1. Clone the repository: `git clone git@github.com:sandeshgrangdan/ssm-tui.git`
-2. Start the tui: `cargo run`
-3. Run the tests: `cargo test`
+- [Guide](docs/guide.md): every view, key and rule, limits, troubleshooting and how to develop.
+- [Changelog](CHANGELOG.md): what is new in each version.
+- Licence: [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you prefer.

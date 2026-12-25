@@ -10,11 +10,70 @@ use crate::app::{App, SelectedTab, Service};
 const WHEEL_LINES: isize = 3;
 
 pub fn update(app: &mut App, event: MouseEvent) {
+    // The copy view leaves the mouse to the terminal.
+    if app.copy_view {
+        return;
+    }
+
     // The wheel scrolls the help page while it is open.
     if app.show_help {
         match event.kind {
             MouseEventKind::ScrollDown => app.scroll_help(WHEEL_LINES as i16),
             MouseEventKind::ScrollUp => app.scroll_help(-(WHEEL_LINES as i16)),
+            _ => {}
+        }
+        return;
+    }
+
+    // The wheel scrolls the changes of a save that waits for a look.
+    if let Some(review) = app.review.as_mut() {
+        match event.kind {
+            MouseEventKind::ScrollDown => review.scroll_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => review.scroll_by(-WHEEL_LINES),
+            _ => {}
+        }
+        return;
+    }
+
+    // In the compare view the wheel moves through the keys, or scrolls the
+    // lines.
+    if let Some(comparison) = app.comparison.as_mut() {
+        match event.kind {
+            MouseEventKind::ScrollDown => comparison.move_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => comparison.move_by(-WHEEL_LINES),
+            _ => {}
+        }
+        return;
+    }
+
+    // In the history view the wheel scrolls the changes, or moves through
+    // the versions when the pointer is over the version list.
+    if let Some(history) = app.history.as_mut() {
+        let pointer = Position::new(event.column, event.row);
+        let over_versions = history.list_area.contains(pointer);
+        match event.kind {
+            MouseEventKind::ScrollDown if over_versions => history.next(),
+            MouseEventKind::ScrollUp if over_versions => history.previous(),
+            MouseEventKind::ScrollDown => history.scroll_by(WHEEL_LINES),
+            MouseEventKind::ScrollUp => history.scroll_by(-WHEEL_LINES),
+            MouseEventKind::Down(MouseButton::Left) if over_versions => {
+                history.focus_content = false;
+                // Each version takes two rows, below the border.
+                let area = history.list_area;
+                if event.row > area.y && event.row + 1 < area.y + area.height {
+                    let row = (event.row - area.y - 1) as usize;
+                    history.select(history.state.offset() + row / 2);
+                }
+            }
+            // A click on a bar of the chart goes to that version.
+            MouseEventKind::Down(MouseButton::Left) if history.chart.area.contains(pointer) => {
+                if let Some(index) = history.version_at_chart_column(event.column) {
+                    history.select(index);
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) if history.content_area.contains(pointer) => {
+                history.focus_content = true;
+            }
             _ => {}
         }
         return;
@@ -161,6 +220,79 @@ mod tests {
     }
 
     #[test]
+    fn mouse_works_inside_the_history_view() {
+        use crate::app::history::{History, HistoryEntry};
+
+        let entry = |label: &str, value: &str| HistoryEntry {
+            id: String::new(),
+            label: label.to_string(),
+            date: String::new(),
+            user: None,
+            tags: vec![],
+            is_current: label == "v3",
+            details: vec![],
+            value: Ok(value.to_string()),
+        };
+        let mut app = app();
+        let mut history = History::new(
+            Service::ParameterStore,
+            "/app",
+            vec![
+                entry("v3", "1\n2\n3\n4\n5\n6\n7\n8"),
+                entry("v2", "1"),
+                entry("v1", ""),
+            ],
+        );
+        history.list_area = Rect::new(2, 2, 30, 20);
+        history.content_area = Rect::new(32, 2, 60, 20);
+        app.history = Some(history);
+
+        // Wheel over the changes scrolls them and leaves the list alone.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 10));
+        let history = app.history.as_ref().unwrap();
+        assert_eq!((history.scroll, history.state.selected()), (3, Some(0)));
+        assert_eq!(app.vertical_scroll, 0);
+
+        // Wheel over the versions moves to an older version.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 10));
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(1));
+
+        // A click on the third version (rows 7 and 8) selects it.
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 7),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(2));
+
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 50, 10),
+        );
+        assert!(app.history.as_ref().unwrap().focus_content);
+
+        // A click on the first bar of the chart selects the oldest version,
+        // and the next bar the one after it.
+        let history = app.history.as_mut().unwrap();
+        history.chart = crate::app::history::ChartPlace {
+            area: Rect::new(32, 2, 60, 9),
+            gutter: 5,
+            slot: 7,
+            first: 0,
+            count: 3,
+        };
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 38, 5),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(2));
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 45, 5),
+        );
+        assert_eq!(app.history.as_ref().unwrap().state.selected(), Some(1));
+    }
+
+    #[test]
     fn mouse_is_ignored_while_a_popup_is_open() {
         let mut app = app();
         app.add_ps.0 = true;
@@ -171,5 +303,52 @@ mod tests {
         );
         assert_eq!(app.vertical_scroll, 0);
         assert!(app.selected_ps_name().is_none());
+    }
+
+    #[test]
+    fn mouse_is_ignored_while_the_copy_menu_is_open() {
+        let mut app = app();
+        app.list_select(1);
+        app.open_copy_menu();
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 15));
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 15));
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 13),
+        );
+        assert_eq!(app.selected_ps_name().unwrap(), "/param/1");
+        assert_eq!(app.vertical_scroll, 0);
+        assert!(app.copy_menu.is_some());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_changes_of_a_save_that_waits_and_nothing_under_it() {
+        use crate::app::save::{
+            fake::{edit, FakeAws},
+            Review,
+        };
+
+        let mut app = app();
+        app.list_select(2);
+        let fake = FakeAws::holding("A=1", 3);
+        let mut review = Review::new(edit(&fake, "/param/2", "A=1", 3, "A=2"));
+        review.max_scroll = 10;
+        app.review = Some(review);
+
+        // Over the list, over the details: it is always the box that scrolls.
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 5, 12));
+        update(&mut app, mouse(MouseEventKind::ScrollDown, 50, 12));
+        assert_eq!(app.review.as_ref().unwrap().scroll, 6);
+        update(&mut app, mouse(MouseEventKind::ScrollUp, 50, 12));
+        assert_eq!(app.review.as_ref().unwrap().scroll, 3);
+        assert_eq!(app.parameter_stores.state.selected(), Some(2));
+        assert_eq!(app.vertical_scroll, 0);
+
+        // A click selects nothing under the box.
+        update(
+            &mut app,
+            mouse(MouseEventKind::Down(MouseButton::Left), 5, 10),
+        );
+        assert_eq!(app.parameter_stores.state.selected(), Some(2));
     }
 }
