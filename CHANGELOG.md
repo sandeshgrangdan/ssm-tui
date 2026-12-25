@@ -2,7 +2,7 @@
 
 All notable changes to ssm-tui are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.2] - Unreleased
+## [0.2.2] - 2026-12-25
 
 ### Added
 
@@ -72,6 +72,6 @@ All notable changes to ssm-tui are listed here. The format follows [Keep a Chang
 - Lists load in the background, and an error shows as a message instead of closing ssm-tui.
 - A help page for each service (`?`).
 
-[0.2.2]: https://github.com/sandeshgrangdan/ssm-tui/compare/v0.2.1...HEAD
+[0.2.2]: https://github.com/sandeshgrangdan/ssm-tui/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/sandeshgrangdan/ssm-tui/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/sandeshgrangdan/ssm-tui/compare/v0.1.6...v0.2.0
